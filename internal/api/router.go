@@ -91,8 +91,11 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/hosts", s.auth.RequireAuthOrToken("readonly", s.handleListHosts))
 	mux.HandleFunc("POST /api/hosts", s.auth.RequireAuth(s.handleCreateHost))
 	mux.HandleFunc("POST /api/hosts/test", s.auth.RequireAuth(s.handleTestHostSSH))
-	mux.HandleFunc("POST /api/hosts/exec-batch", s.auth.RequireAuthOrToken("exec", s.handleExecBatchCommand))
-	mux.HandleFunc("POST /api/hosts/{id}/exec", s.auth.RequireAuthOrToken("exec", s.handleExecHostCommand))
+	// Legacy exec routes run arbitrary commands with no argv policy or group scope,
+	// so they accept only a logged-in browser session. API tokens must use
+	// /api/v1/hosts/{id}/exec, which enforces ValidateReadonlyArgv and AllowsGroup.
+	mux.HandleFunc("POST /api/hosts/exec-batch", s.auth.RequireAuth(s.handleExecBatchCommand))
+	mux.HandleFunc("POST /api/hosts/{id}/exec", s.auth.RequireAuth(s.handleExecHostCommand))
 	mux.HandleFunc("POST /api/hosts/groups/rename", s.auth.RequireAuth(s.handleRenameHostGroup))
 	mux.HandleFunc("POST /api/hosts/export", s.auth.RequireAuth(s.handleExportHosts))
 	mux.HandleFunc("POST /api/hosts/import/webterm", s.auth.RequireAuth(s.handleImportWebTermBackup))
