@@ -4,3 +4,4 @@ web/dist/
 *.exe
 webterm-linux-*
 .env
+*.tsbuildinfo
