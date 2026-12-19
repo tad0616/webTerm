@@ -1,0 +1,25 @@
+{
+  "name": "WebTerm — SSH & SFTP",
+  "short_name": "WebTerm",
+  "description": "網頁版 SSH 終端機與 FileZilla 風格 SFTP 檔案管理",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0d1117",
+  "theme_color": "#0d1117",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
