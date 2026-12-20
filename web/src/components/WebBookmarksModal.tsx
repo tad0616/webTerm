@@ -198,7 +198,7 @@ export function WebBookmarksModal({ open, onClose }: WebBookmarksModalProps) {
                   type="text"
                   required
                   autoFocus
-                  placeholder="例如：aaPanel 192.0.2.70"
+                  placeholder="例如：aaPanel 192.168.1.20"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                 />
@@ -226,7 +226,7 @@ export function WebBookmarksModal({ open, onClose }: WebBookmarksModalProps) {
                 id="bm-url"
                 type="url"
                 required
-                placeholder="https://192.0.2.70:8888/your_entry"
+                placeholder="https://192.168.1.20:8888/your_entry"
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
               />

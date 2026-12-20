@@ -23,18 +23,20 @@ const (
 )
 
 type backupHostItem struct {
-	Name       string `json:"name"`
-	GroupName  string `json:"group_name"`
-	Hostname   string `json:"hostname"`
-	Port       int    `json:"port"`
-	Username   string `json:"username"`
-	AuthType   string `json:"auth_type"`
-	Password   string `json:"password,omitempty"`
-	PrivateKey string `json:"private_key,omitempty"`
-	Passphrase string `json:"passphrase,omitempty"`
-	LocalDir   string `json:"local_dir,omitempty"`
-	RemoteDir  string `json:"remote_dir,omitempty"`
-	Notes      string `json:"notes,omitempty"`
+	Name       string              `json:"name"`
+	GroupName  string              `json:"group_name"`
+	Hostname   string              `json:"hostname"`
+	Port       int                 `json:"port"`
+	Username   string              `json:"username"`
+	AuthType   string              `json:"auth_type"`
+	Password   string              `json:"password,omitempty"`
+	PrivateKey string              `json:"private_key,omitempty"`
+	Passphrase string              `json:"passphrase,omitempty"`
+	LocalDir   string              `json:"local_dir,omitempty"`
+	RemoteDir  string              `json:"remote_dir,omitempty"`
+	Notes      string              `json:"notes,omitempty"`
+	Tags       []string            `json:"tags,omitempty"`
+	Metadata   *store.HostMetadata `json:"metadata,omitempty"`
 }
 
 type backupPlainPayload struct {
@@ -43,12 +45,12 @@ type backupPlainPayload struct {
 }
 
 type backupEnvelope struct {
-	Format     string `json:"format"` // "webterm-backup"
-	Version    int    `json:"version"`
-	Encrypted  bool   `json:"encrypted"`
-	Salt       string `json:"salt,omitempty"`
-	Iterations int    `json:"iterations,omitempty"`
-	Ciphertext string `json:"ciphertext,omitempty"`
+	Format     string              `json:"format"` // "webterm-backup"
+	Version    int                 `json:"version"`
+	Encrypted  bool                `json:"encrypted"`
+	Salt       string              `json:"salt,omitempty"`
+	Iterations int                 `json:"iterations,omitempty"`
+	Ciphertext string              `json:"ciphertext,omitempty"`
 	Plain      *backupPlainPayload `json:"plain,omitempty"`
 }
 
@@ -103,6 +105,8 @@ func (s *Server) handleExportHosts(w http.ResponseWriter, r *http.Request) {
 			LocalDir:   h.LocalDir,
 			RemoteDir:  h.RemoteDir,
 			Notes:      h.Notes,
+			Tags:       h.Tags,
+			Metadata:   exportMeta(h.Metadata),
 		})
 	}
 
@@ -273,6 +277,11 @@ func (s *Server) handleImportWebTermBackup(w http.ResponseWriter, r *http.Reques
 					writeError(w, http.StatusInternalServerError, fmt.Sprintf("新增主機「%s」失敗", name))
 					return
 				}
+				if bh.Metadata != nil || len(bh.Tags) > 0 {
+					if m, err := s.store.UpdateHostMetadata(u.ID, created.ID, bh.Tags, metaOrEmpty(bh.Metadata)); err == nil {
+						created = m
+					}
+				}
 				existingByKey[key] = *created
 			} else if action == "update" {
 				updated, err := s.store.UpdateHost(&store.Host{
@@ -294,6 +303,11 @@ func (s *Server) handleImportWebTermBackup(w http.ResponseWriter, r *http.Reques
 				if err != nil {
 					writeError(w, http.StatusInternalServerError, fmt.Sprintf("更新主機「%s」失敗", name))
 					return
+				}
+				if bh.Metadata != nil || len(bh.Tags) > 0 {
+					if m, err := s.store.UpdateHostMetadata(u.ID, existing.ID, bh.Tags, metaOrEmpty(bh.Metadata)); err == nil {
+						updated = m
+					}
 				}
 				s.sftp.Invalidate(u.ID, existing.ID)
 				existingByKey[key] = *updated
@@ -364,4 +378,18 @@ func decodeWebTermBackup(content, passphrase string) (*backupPlainPayload, error
 		return nil, errors.New("解密後的備份內容損毀")
 	}
 	return &payload, nil
+}
+
+func exportMeta(m store.HostMetadata) *store.HostMetadata {
+	if m.Role == "" && m.Cluster == "" && m.InternalIP == "" && m.SharedStorageID == "" && len(m.DependsOn) == 0 {
+		return nil
+	}
+	return &m
+}
+
+func metaOrEmpty(m *store.HostMetadata) store.HostMetadata {
+	if m == nil {
+		return store.HostMetadata{}
+	}
+	return *m
 }

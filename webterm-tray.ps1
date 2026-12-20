@@ -11,7 +11,12 @@ $RebuildScript = Join-Path $RootDir "rebuild-and-restart.ps1"
 $DataDir = Join-Path $RootDir "data"
 $LogFile = Join-Path $DataDir "tunnel.log"
 $LocalUrl = "http://localhost:8080"
-$RemoteUrl = "https://webterm.example.com"
+
+# 本機設定（不進 git）：$WebTermTunnelHost、$WebTermPublicUrl，範本見 webterm.local.example.ps1
+$LocalConfig = Join-Path $RootDir "webterm.local.ps1"
+if (Test-Path $LocalConfig) { . $LocalConfig }
+$RemoteUrl = $WebTermPublicUrl
+$TunnelHostName = if ($WebTermTunnelHost) { ($WebTermTunnelHost -split "@")[-1] } else { "" }
 
 # Prevent duplicate tray instances using a named Mutex
 $createdNew = $false
@@ -62,7 +67,7 @@ function Get-TunnelDaemonProcs {
 
 function Get-TunnelSshProcs {
     Get-CimInstance Win32_Process -Filter "Name='ssh.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -like "*webterm.example.com*" -and $_.CommandLine -like "*-R *" }
+        Where-Object { $TunnelHostName -and $_.CommandLine -like "*$TunnelHostName*" -and $_.CommandLine -like "*-R *" }
 }
 
 function Get-ServiceState {
@@ -117,8 +122,10 @@ $miStatus.Enabled = $false
 $miOpenLocal = New-Object System.Windows.Forms.ToolStripMenuItem("開啟本機網頁 (localhost:8080)")
 $miOpenLocal.Add_Click({ Start-Process $LocalUrl })
 
-$miOpenRemote = New-Object System.Windows.Forms.ToolStripMenuItem("開啟線上網址 (webterm.example.com)")
-$miOpenRemote.Add_Click({ Start-Process $RemoteUrl })
+$remoteLabel = if ($RemoteUrl) { "開啟線上網址 ($(([uri]$RemoteUrl).Host))" } else { "開啟線上網址（未設定 webterm.local.ps1）" }
+$miOpenRemote = New-Object System.Windows.Forms.ToolStripMenuItem($remoteLabel)
+$miOpenRemote.Enabled = [bool]$RemoteUrl
+$miOpenRemote.Add_Click({ if ($RemoteUrl) { Start-Process $RemoteUrl } })
 
 $miStart = New-Object System.Windows.Forms.ToolStripMenuItem("啟動服務 (WebTerm + 通道)")
 $miStart.Add_Click({

@@ -5,7 +5,10 @@ import {
   Copy,
   FileSearch,
   History,
+  Activity,
   KeyRound,
+  Wrench,
+  Pencil,
   Plus,
   RefreshCw,
   ShieldAlert,
@@ -14,6 +17,9 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { MetricsPanel } from './MetricsPanel';
+import { SSHKeyPanel } from './SSHKeyPanel';
+import { RemediationPanel } from './RemediationPanel';
 import type { APIAuditLogEntry, APIToken, LoginLogEntry, User } from '../types';
 
 interface SecurityModalProps {
@@ -23,7 +29,14 @@ interface SecurityModalProps {
   onUserUpdated: (updated: Partial<User>) => void;
 }
 
-type SecurityTab = 'totp' | 'tokens' | 'audit' | 'password' | 'logs';
+type SecurityTab = 'totp' | 'tokens' | 'sshkeys' | 'metrics' | 'remediation' | 'audit' | 'password' | 'logs';
+
+const TOKEN_SCOPES: { scope: string; title: string }[] = [
+  { scope: 'hosts:read', title: '讀取授權主機清單' },
+  { scope: 'exec:readonly', title: '唯讀白名單診斷指令' },
+  { scope: 'metrics:read', title: '讀取即時監測 metrics／告警（第二期）' },
+  { scope: 'exec:remediate', title: '具名修復動作（apt 升級、reboot、服務重啟…；預設不勾選）' },
+];
 
 function formatLogTime(iso: string): string {
   const d = new Date(iso);
@@ -74,7 +87,10 @@ export function SecurityModal({
   const [newTokenScopes, setNewTokenScopes] = useState<string[]>([
     'hosts:read',
     'exec:readonly',
+    'metrics:read',
   ]);
+  const [editingTokenId, setEditingTokenId] = useState<number | null>(null);
+  const [editingScopes, setEditingScopes] = useState<string[]>([]);
   const [newTokenGroups, setNewTokenGroups] = useState('tn');
   const [newTokenExpireDays, setNewTokenExpireDays] = useState<number>(90);
   const [createdRawToken, setCreatedRawToken] = useState<string | null>(null);
@@ -98,7 +114,8 @@ export function SecurityModal({
       setNewPwd('');
       setConfirmNewPwd('');
       setNewTokenName('');
-      setNewTokenScopes(['hosts:read', 'exec:readonly']);
+      setNewTokenScopes(['hosts:read', 'exec:readonly', 'metrics:read']);
+      setEditingTokenId(null);
       setNewTokenGroups('tn');
       setNewTokenExpireDays(90);
       setCreatedRawToken(null);
@@ -176,6 +193,26 @@ export function SecurityModal({
     }
   };
 
+  const handleSaveTokenScopes = async (id: number, name: string) => {
+    if (editingScopes.length === 0) {
+      setError('請至少保留一項權限範圍');
+      return;
+    }
+    setError('');
+    setMessage('');
+    setBusy(true);
+    try {
+      const res = await api.updateAPITokenScopes(id, editingScopes);
+      setTokens((prev) => prev.map((t) => (t.id === id ? res.token : t)));
+      setEditingTokenId(null);
+      setMessage(`已更新金鑰「${name}」的權限（金鑰本身不變，串接端不需更換）。`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '更新權限失敗');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleRotateToken = async (id: number, name: string) => {
     if (!window.confirm(`確定要輪替金鑰「${name}」？舊金鑰將立即失效並產生新金鑰。`)) {
       return;
@@ -227,7 +264,13 @@ curl -s -H "Authorization: Bearer ${rawToken}" "${base}/api/v1/hosts?group=${enc
 3. 唯讀診斷執行（只接受 argv 陣列、受白名單與敏感路徑保護）：
 curl -s -X POST -H "Authorization: Bearer ${rawToken}" -H "Content-Type: application/json" \\
   -d '{"argv":["df","-h"],"timeout_sec":30}' \\
-  "${base}/api/v1/hosts/<HOST_UUID>/exec"`;
+  "${base}/api/v1/hosts/<HOST_UUID>/exec"
+
+4. 即時監測（需 metrics:read；讀 WebTerm 快取、不打主機，配額與 exec 分開）：
+curl -s -H "Authorization: Bearer ${rawToken}" "${base}/api/v1/metrics?group=${encodeURIComponent(grp)}"
+curl -s -H "Authorization: Bearer ${rawToken}" "${base}/api/v1/hosts/<HOST_UUID>/metrics/history?range=24h"
+curl -s -H "Authorization: Bearer ${rawToken}" "${base}/api/v1/alerts?since=<上次回應的 next_since>"
+curl -s -H "Authorization: Bearer ${rawToken}" "${base}/api/v1/metrics/health"`;
   };
 
   const handleClose = (e: React.SyntheticEvent<HTMLDialogElement>) => {
@@ -357,6 +400,48 @@ curl -s -X POST -H "Authorization: Bearer ${rawToken}" -H "Content-Type: applica
         >
           <KeyRound size={13} style={{ verticalAlign: '-2px', marginRight: 4 }} />
           API 金鑰
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'metrics'}
+          className={`sm-tab-btn${tab === 'metrics' ? ' active' : ''}`}
+          onClick={() => {
+            setTab('metrics');
+            setError('');
+            setMessage('');
+          }}
+        >
+          <Activity size={13} style={{ verticalAlign: '-2px', marginRight: 4 }} />
+          即時監測
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'sshkeys'}
+          className={`sm-tab-btn${tab === 'sshkeys' ? ' active' : ''}`}
+          onClick={() => {
+            setTab('sshkeys');
+            setError('');
+            setMessage('');
+          }}
+        >
+          <KeyRound size={13} style={{ verticalAlign: '-2px', marginRight: 4 }} />
+          SSH 金鑰
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'remediation'}
+          className={`sm-tab-btn${tab === 'remediation' ? ' active' : ''}`}
+          onClick={() => {
+            setTab('remediation');
+            setError('');
+            setMessage('');
+          }}
+        >
+          <Wrench size={13} style={{ verticalAlign: '-2px', marginRight: 4 }} />
+          修復動作
         </button>
         <button
           type="button"
@@ -590,7 +675,7 @@ curl -s -X POST -H "Authorization: Bearer ${rawToken}" -H "Content-Type: applica
         {tab === 'tokens' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div className="import-tip">
-              供 <strong>Muse AI</strong> 呼叫 <code>/api/v1/ping</code>、<code>/api/v1/hosts</code> 與唯讀白名單 <code>/api/v1/hosts/{'{id}'}/exec</code>。伺服器端強制封鎖刪除類操作、敏感路徑與備註憑證外洩；OpenAPI 規格：<code>/api/v1/openapi.json</code>。
+              供 <strong>Muse AI</strong> 呼叫 <code>/api/v1/ping</code>、<code>/api/v1/hosts</code>、唯讀白名單 <code>/api/v1/hosts/{'{id}'}/exec</code> 與即時監測 <code>/api/v1/metrics</code>（需 <code>metrics:read</code>，既有金鑰可按 ✏️ 加授）。伺服器端強制封鎖刪除類操作、敏感路徑與備註憑證外洩；OpenAPI 規格：<code>/api/v1/openapi.json</code>。
             </div>
 
             <form
@@ -637,30 +722,16 @@ curl -s -X POST -H "Authorization: Bearer ${rawToken}" -H "Content-Type: applica
 
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                 <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 12 }}>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={newTokenScopes.includes('hosts:read')}
-                      onChange={() => toggleTokenScope('hosts:read')}
-                    />
-                    <code>hosts:read</code>
-                  </label>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={newTokenScopes.includes('exec:readonly')}
-                      onChange={() => toggleTokenScope('exec:readonly')}
-                    />
-                    <code>exec:readonly</code>
-                  </label>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }} title="保留給 V2 具名修復 Action（預設不勾選）">
-                    <input
-                      type="checkbox"
-                      checked={newTokenScopes.includes('exec:remediate')}
-                      onChange={() => toggleTokenScope('exec:remediate')}
-                    />
-                    <code>exec:remediate</code>
-                  </label>
+                  {TOKEN_SCOPES.map(({ scope, title }) => (
+                    <label key={scope} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }} title={title}>
+                      <input
+                        type="checkbox"
+                        checked={newTokenScopes.includes(scope)}
+                        onChange={() => toggleTokenScope(scope)}
+                      />
+                      <code>{scope}</code>
+                    </label>
+                  ))}
                 </div>
                 <button type="submit" className="btn btn-primary btn-sm" disabled={busy || !newTokenName.trim()}>
                   <Plus size={14} />
@@ -731,7 +802,7 @@ curl -s -X POST -H "Authorization: Bearer ${rawToken}" -H "Content-Type: applica
                     <th>權限與範圍</th>
                     <th>到期日</th>
                     <th>最後使用</th>
-                    <th style={{ width: 84 }}>操作</th>
+                    <th style={{ width: 112 }}>操作</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -755,13 +826,38 @@ curl -s -X POST -H "Authorization: Bearer ${rawToken}" -H "Content-Type: applica
                           <div className="mono hint-text">{t.token_prefix}</div>
                         </td>
                         <td>
-                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                            {(t.scopes || []).map((sc) => (
-                              <span key={sc} className="badge-new mono" style={{ fontSize: 11 }}>
-                                {sc}
-                              </span>
-                            ))}
-                          </div>
+                          {editingTokenId === t.id ? (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, fontSize: 11, alignItems: 'center' }}>
+                              {TOKEN_SCOPES.map(({ scope, title }) => (
+                                <label key={scope} style={{ display: 'inline-flex', alignItems: 'center', gap: 3, cursor: 'pointer' }} title={title}>
+                                  <input
+                                    type="checkbox"
+                                    checked={editingScopes.includes(scope)}
+                                    onChange={() =>
+                                      setEditingScopes((prev) =>
+                                        prev.includes(scope) ? prev.filter((x) => x !== scope) : [...prev, scope]
+                                      )
+                                    }
+                                  />
+                                  <code>{scope}</code>
+                                </label>
+                              ))}
+                              <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void handleSaveTokenScopes(t.id, t.name)}>
+                                儲存
+                              </button>
+                              <button type="button" className="btn btn-sm" onClick={() => setEditingTokenId(null)}>
+                                取消
+                              </button>
+                            </div>
+                          ) : (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                              {(t.scopes || []).map((sc) => (
+                                <span key={sc} className="badge-new mono" style={{ fontSize: 11 }}>
+                                  {sc}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                           <div className="hint-text" style={{ marginTop: 2 }}>
                             範圍：{t.allowed_groups && t.allowed_groups.length > 0 ? t.allowed_groups.join(', ') : '全部主機'}
                           </div>
@@ -776,6 +872,19 @@ curl -s -X POST -H "Authorization: Bearer ${rawToken}" -H "Content-Type: applica
                         </td>
                         <td>
                           <div style={{ display: 'flex', gap: 4 }}>
+                            <button
+                              type="button"
+                              className="btn-icon"
+                              title="編輯權限（不更換金鑰，例如加授 metrics:read）"
+                              aria-label={`編輯 ${t.name} 權限`}
+                              disabled={busy}
+                              onClick={() => {
+                                setEditingTokenId(t.id);
+                                setEditingScopes(t.scopes || []);
+                              }}
+                            >
+                              <Pencil size={14} />
+                            </button>
                             <button
                               type="button"
                               className="btn-icon"
@@ -806,6 +915,11 @@ curl -s -X POST -H "Authorization: Bearer ${rawToken}" -H "Content-Type: applica
             </div>
           </div>
         )}
+
+        {tab === 'metrics' && <MetricsPanel />}
+
+        {tab === 'sshkeys' && <SSHKeyPanel />}
+        {tab === 'remediation' && <RemediationPanel />}
 
         {tab === 'audit' && (
           <div className="import-table-wrap" style={{ maxHeight: 360 }}>

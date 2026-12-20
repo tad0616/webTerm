@@ -19,6 +19,7 @@ import (
 
 func setupTestServer(t *testing.T) (*Server, *http.ServeMux, *store.User, *store.Host, *store.Host) {
 	t.Helper()
+	t.Setenv("WEBTERM_METRICS_EXCLUDE", "192.0.2.199,192.0.2.51,192.0.2.53")
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "test.db"))
 	if err != nil {
@@ -283,5 +284,48 @@ func TestV1RateLimitReturns429WithRetryAfter(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), ErrCodeRateLimited) {
 		t.Fatalf("expected error code rate_limited, got: %s", rec.Body.String())
+	}
+}
+
+// 待修改清單第 4 項：並發上限回 concurrency_limited，與每分鐘 rate_limited 分開。
+func TestV1ConcurrencyLimitHasOwnErrorCode(t *testing.T) {
+	srv, mux, u, _, _ := setupTestServer(t)
+	srv.tokenLimiter = newTokenRateLimiter(100, 1)
+	rawTok, tok := issueTestToken(t, srv.store, u.ID, "conc-test", []string{"hosts:read"}, []string{"tn"}, nil)
+
+	dec, release := srv.tokenLimiter.AcquireDetailed(tok.ID) // one request in flight
+	if !dec.Allowed {
+		t.Fatal("first acquire should pass")
+	}
+	rec := doV1Req(mux, "GET", "/api/v1/ping", rawTok, nil)
+	release()
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("expected 429 with Retry-After, got %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{`"code":"concurrency_limited"`, `"limit_type":"concurrency"`, `"scope":"token"`, `"max_concurrent":1`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %s in %s", want, body)
+		}
+	}
+	if rec := doV1Req(mux, "GET", "/api/v1/ping", rawTok, nil); rec.Code != http.StatusOK {
+		t.Fatalf("after release expected 200, got %d", rec.Code)
+	}
+	logs, _ := srv.store.ListAPIAuditLogs(u.ID, 20)
+	found := false
+	for _, l := range logs {
+		found = found || l.ErrorCode == ErrCodeConcurrencyLimited
+	}
+	if !found {
+		t.Fatal("audit log should record concurrency_limited")
+	}
+
+	// OpenAPI documents both codes and the per-token / per-host / global limits.
+	rec = doV1Req(mux, "GET", "/api/v1/openapi.json", rawTok, nil)
+	spec := rec.Body.String()
+	for _, want := range []string{"concurrency_limited", "x-webterm-limits", `"scope":"host"`, `"scope":"global"`, "host_busy"} {
+		if !strings.Contains(spec, want) {
+			t.Fatalf("openapi missing %s", want)
+		}
 	}
 }

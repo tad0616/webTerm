@@ -1,6 +1,15 @@
 import type {
   APIAuditLogEntry,
   APIToken,
+  MetricsSettings,
+  MetricsStatusResponse,
+  RemediationSettings,
+  HostAuthEvent,
+  KeyMode,
+  ManagedSSHKey,
+  SSHKeyHostRow,
+  SSHKeyInstallResult,
+  ActionJob,
   AuthStatus,
   FileZillaImportResult,
   Host,
@@ -94,6 +103,36 @@ export const api = {
     }),
   deleteAPIToken: (id: number) =>
     request<{ ok: boolean }>(`/api/auth/tokens/${id}`, { method: 'DELETE' }),
+  updateAPITokenScopes: (id: number, scopes: string[], allowedGroups?: string[]) =>
+    request<{ token: APIToken }>(`/api/auth/tokens/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(
+        allowedGroups ? { scopes, allowed_groups: allowedGroups } : { scopes }
+      ),
+    }),
+  getMetricsSettings: () =>
+    request<{ settings: MetricsSettings; defaults: MetricsSettings }>('/api/metrics/settings'),
+  saveMetricsSettings: (patch: Partial<MetricsSettings>) =>
+    request<{ settings: MetricsSettings }>('/api/metrics/settings', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
+  getMetricsStatus: () => request<MetricsStatusResponse>('/api/metrics/status'),
+  getRemediationSettings: () =>
+    request<{
+      settings: RemediationSettings;
+      actions_version: string;
+      in_maintenance_window_now: boolean;
+      next_maintenance_window: string | null;
+      server_time: string;
+    }>('/api/remediation/settings'),
+  saveRemediationSettings: (patch: Partial<RemediationSettings>) =>
+    request<{ settings: RemediationSettings; in_maintenance_window_now: boolean; next_maintenance_window: string | null }>(
+      '/api/remediation/settings',
+      { method: 'PUT', body: JSON.stringify(patch) }
+    ),
+  listRemediationJobs: (limit = 100) =>
+    request<{ jobs: ActionJob[] }>(`/api/remediation/jobs?limit=${limit}`),
   listAPIAuditLogs: (limit = 100) =>
     request<{ logs: APIAuditLogEntry[] }>(`/api/auth/audit-logs?limit=${limit}`),
 
@@ -347,6 +386,34 @@ export const api = {
     }>(`/api/sftp/${hostId}/chmod`, {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+  listSSHKeys: () =>
+    request<{ keys: ManagedSSHKey[]; hosts: SSHKeyHostRow[]; events: HostAuthEvent[] }>('/api/ssh-keys'),
+  createSSHKey: (name?: string) =>
+    request<{ key: ManagedSSHKey }>('/api/ssh-keys', { method: 'POST', body: JSON.stringify({ name: name ?? '' }) }),
+  promoteSSHKey: (id: number, force = false) =>
+    request<{ ok: boolean }>(`/api/ssh-keys/${id}/promote`, { method: 'POST', body: JSON.stringify({ force }) }),
+  retireSSHKey: (id: number) =>
+    request<{ ok: boolean }>(`/api/ssh-keys/${id}/retire`, { method: 'POST', body: '{}' }),
+  installHostSSHKey: (hostId: number) =>
+    request<SSHKeyInstallResult>(`/api/hosts/${hostId}/ssh-key/install`, {
+      method: 'POST',
+      body: JSON.stringify({ confirm: true }),
+    }),
+  testHostSSHKey: (hostId: number) =>
+    request<{ keys: { key_id: number; status: string; fingerprint: string; ok: boolean; error: string }[] }>(
+      `/api/hosts/${hostId}/ssh-key/test`,
+      { method: 'POST', body: '{}' }
+    ),
+  setHostKeyMode: (hostId: number, mode: KeyMode) =>
+    request<{ ok: boolean; key_mode: KeyMode }>(`/api/hosts/${hostId}/ssh-key/mode`, {
+      method: 'PUT',
+      body: JSON.stringify({ mode }),
+    }),
+  removeOldHostSSHKeys: (hostId: number) =>
+    request<{ ok: boolean; removed_lines?: string; error?: string }>(`/api/hosts/${hostId}/ssh-key/remove-old`, {
+      method: 'POST',
+      body: JSON.stringify({ confirm: true }),
     }),
   getPreferences: () =>
     request<{ preferences: Record<string, unknown> | null }>('/api/preferences'),

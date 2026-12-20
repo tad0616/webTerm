@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"webterm/internal/api"
 	"webterm/internal/auth"
 	"webterm/internal/config"
+	"webterm/internal/metrics"
 	"webterm/internal/sftp"
 	"webterm/internal/store"
 	"webterm/web"
@@ -43,6 +45,19 @@ func main() {
 	sftpMgr := sftp.NewManager()
 	defer sftpMgr.Close()
 	apiServer := api.NewServer(cfg, st, authMgr, sftpMgr)
+
+	// Metrics collector (第二期：即時監測). Set WEBTERM_METRICS_DISABLED=true to skip.
+	metricsCollector := apiServer.Metrics()
+	if strings.EqualFold(os.Getenv("WEBTERM_METRICS_DISABLED"), "true") {
+		log.Println("[metrics] 已由 WEBTERM_METRICS_DISABLED 停用 collector")
+	} else if err := metricsCollector.Init(); err != nil {
+		log.Printf("[metrics] collector 初始化失敗，未啟動: %v", err)
+	} else {
+		metricsCollector.Start(context.Background())
+		s := metricsCollector.Settings()
+		log.Printf("[metrics] collector 已啟動（監測分組 %v、排除 %d 個位址、collector %s）",
+			s.MonitoredGroups, len(s.ExcludedAddresses), metrics.CollectorVersion)
+	}
 
 	mux := http.NewServeMux()
 	apiServer.RegisterRoutes(mux)
@@ -75,6 +90,7 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(ctx)
+	metricsCollector.Stop()
 }
 
 func securityHeaders(next http.Handler) http.Handler {

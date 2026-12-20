@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"webterm/internal/auth"
 	"webterm/internal/config"
 	"webterm/internal/crypto"
+	"webterm/internal/metrics"
 	"webterm/internal/sftp"
 	"webterm/internal/ssh"
 	"webterm/internal/store"
@@ -27,16 +29,28 @@ type Server struct {
 	upgrader     websocket.Upgrader
 	tokenLimiter *tokenRateLimiter
 	v1Exec       v1ExecRunner
+	jobs         *jobManager
+	remoteRun    func(context.Context, int64, *store.Host, remoteRunSpec) remoteRunResult // test hook
+	remediation  *remediationManager
+
+	// Metrics (第二期：即時監測)
+	metrics        *metrics.Collector
+	metricsLimiter *tokenRateLimiter
 }
 
 func NewServer(cfg *config.Config, st *store.Store, authMgr *auth.Manager, sftpMgr *sftp.Manager) *Server {
 	s := &Server{
-		cfg:          cfg,
-		store:        st,
-		auth:         authMgr,
-		sftp:         sftpMgr,
-		tokenLimiter: newTokenRateLimiter(v1RateLimitPerMin, v1MaxConcurrent),
+		cfg:            cfg,
+		store:          st,
+		auth:           authMgr,
+		sftp:           sftpMgr,
+		tokenLimiter:   newTokenRateLimiter(v1RateLimitPerMin, v1MaxConcurrent),
+		metricsLimiter: newTokenRateLimiter(v1MetricsRateLimitPerMin, v1MetricsMaxConcurrent),
+		jobs:           newJobManager(),
+		remediation:    newRemediationManager(),
 	}
+	s.metrics = metrics.New(st, metrics.NewSSHRunner(s.buildHostConnectParams))
+	s.initRemediation()
 	s.upgrader = websocket.Upgrader{
 		ReadBufferSize:  8192,
 		WriteBufferSize: 8192,
@@ -78,6 +92,15 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/auth/tokens/{id}/rotate", s.auth.RequireAuth(s.handleRotateAPIToken))
 	mux.HandleFunc("DELETE /api/auth/tokens/{id}", s.auth.RequireAuth(s.handleDeleteAPIToken))
 	mux.HandleFunc("GET /api/auth/audit-logs", s.auth.RequireAuth(s.handleListAPIAuditLogs))
+	// WebTerm-managed SSH login keys (session only; private key never exported)
+	mux.HandleFunc("GET /api/ssh-keys", s.auth.RequireAuth(s.handleListSSHKeys))
+	mux.HandleFunc("POST /api/ssh-keys", s.auth.RequireAuth(s.handleCreateSSHKey))
+	mux.HandleFunc("POST /api/ssh-keys/{id}/promote", s.auth.RequireAuth(s.handlePromoteSSHKey))
+	mux.HandleFunc("POST /api/ssh-keys/{id}/retire", s.auth.RequireAuth(s.handleRetireSSHKey))
+	mux.HandleFunc("POST /api/hosts/{id}/ssh-key/install", s.auth.RequireAuth(s.handleInstallSSHKey))
+	mux.HandleFunc("POST /api/hosts/{id}/ssh-key/test", s.auth.RequireAuth(s.handleTestSSHKey))
+	mux.HandleFunc("PUT /api/hosts/{id}/ssh-key/mode", s.auth.RequireAuth(s.handleSetSSHKeyMode))
+	mux.HandleFunc("POST /api/hosts/{id}/ssh-key/remove-old", s.auth.RequireAuth(s.handleRemoveOldSSHKeys))
 	mux.HandleFunc("GET /api/preferences", s.auth.RequireAuth(s.handleGetPreferences))
 
 	// Automation API v1 (Scoped Bearer Token + Allowlist + Audit + Rate Limit)
@@ -85,6 +108,33 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/ping", s.requireV1Token("", s.handleV1Ping))
 	mux.HandleFunc("GET /api/v1/hosts", s.requireV1Token("hosts:read", s.handleV1ListHosts))
 	mux.HandleFunc("POST /api/v1/hosts/{id}/exec", s.requireV1Token("exec:readonly", s.handleV1ExecHost))
+	mux.HandleFunc("GET /api/v1/exec/allowlist", s.requireV1Token("exec:readonly", s.handleV1ExecAllowlist))
+	mux.HandleFunc("GET /api/v1/jobs", s.requireV1Token("exec:readonly", s.handleV1ListJobs))
+	mux.HandleFunc("GET /api/v1/jobs/{id}", s.requireV1Token("exec:readonly|exec:remediate", s.handleV1GetAnyJob))
+	mux.HandleFunc("GET /api/v1/jobs/{id}/output", s.requireV1Token("exec:readonly", s.handleV1JobOutput))
+	mux.HandleFunc("POST /api/v1/jobs/{id}/cancel", s.requireV1Token("exec:readonly", s.handleV1CancelJob))
+	mux.HandleFunc("GET /api/v1/actions", s.requireV1Token("exec:remediate", s.handleV1ListActions))
+	mux.HandleFunc("POST /api/v1/hosts/{id}/actions", s.requireV1Token("exec:remediate", s.handleV1HostAction))
+	mux.HandleFunc("GET /api/v1/hosts/{id}/jobs", s.requireV1Token("exec:remediate|exec:readonly", s.handleV1HostJobs))
+
+	// Remediation admin (browser session only): kill switch, maintenance windows, audit view.
+	mux.HandleFunc("GET /api/remediation/settings", s.auth.RequireAuth(s.handleGetRemediationSettings))
+	mux.HandleFunc("PUT /api/remediation/settings", s.auth.RequireAuth(s.handleSaveRemediationSettings))
+	mux.HandleFunc("GET /api/remediation/jobs", s.auth.RequireAuth(s.handleListRemediationJobs))
+
+	// Metrics API (第二期：即時監測) — read-only, served from WebTerm's own DB/cache,
+	// separate rate-limit quota from exec.
+	mux.HandleFunc("GET /api/v1/metrics", s.requireMetricsToken(s.handleV1MetricsList))
+	mux.HandleFunc("GET /api/v1/metrics/health", s.requireMetricsToken(s.handleV1MetricsHealth))
+	mux.HandleFunc("GET /api/v1/hosts/{id}/metrics", s.requireMetricsToken(s.handleV1HostMetrics))
+	mux.HandleFunc("GET /api/v1/hosts/{id}/metrics/history", s.requireMetricsToken(s.handleV1HostMetricsHistory))
+	mux.HandleFunc("GET /api/v1/alerts", s.requireMetricsToken(s.handleV1Alerts))
+
+	// Metrics admin (browser session only)
+	mux.HandleFunc("GET /api/metrics/settings", s.auth.RequireAuth(s.handleGetMetricsSettings))
+	mux.HandleFunc("PUT /api/metrics/settings", s.auth.RequireAuth(s.handleSaveMetricsSettings))
+	mux.HandleFunc("GET /api/metrics/status", s.auth.RequireAuth(s.handleMetricsStatus))
+	mux.HandleFunc("PATCH /api/auth/tokens/{id}", s.auth.RequireAuth(s.handleUpdateAPITokenScopes))
 	mux.HandleFunc("PUT /api/preferences", s.auth.RequireAuth(s.handleSavePreferences))
 
 	// Hosts CRUD & Import / Export & Automated Exec
@@ -102,6 +152,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/hosts/import/windterm", s.auth.RequireAuth(s.handleImportWindTerm))
 	mux.HandleFunc("POST /api/hosts/import/filezilla", s.auth.RequireAuth(s.handleImportFileZilla))
 	mux.HandleFunc("PUT /api/hosts/{id}", s.auth.RequireAuth(s.handleUpdateHost))
+	mux.HandleFunc("PATCH /api/hosts/{id}/metadata", s.auth.RequireAuth(s.handleUpdateHostMetadata))
 	mux.HandleFunc("DELETE /api/hosts/{id}", s.auth.RequireAuth(s.handleDeleteHost))
 
 	// Snippets (Quick Command Library)
@@ -288,6 +339,29 @@ type hostPayload struct {
 	RemoteDir       string `json:"remote_dir"`
 	JumpHostID      int64  `json:"jump_host_id"`
 	Notes           string `json:"notes"`
+	// Optional; nil = keep existing (update) / empty (create).
+	Tags     *[]string           `json:"tags,omitempty"`
+	Metadata *store.HostMetadata `json:"metadata,omitempty"`
+}
+
+// applyHostMetaPayload validates tags/metadata from a payload (if present).
+func applyHostMetaPayload(p *hostPayload, existing *store.Host) (bool, []string, store.HostMetadata, error) {
+	if p.Tags == nil && p.Metadata == nil {
+		return false, nil, store.HostMetadata{}, nil
+	}
+	tags := []string{}
+	meta := store.HostMetadata{}
+	if existing != nil {
+		tags, meta = existing.Tags, existing.Metadata
+	}
+	if p.Tags != nil {
+		tags = *p.Tags
+	}
+	if p.Metadata != nil {
+		meta = *p.Metadata
+	}
+	t, m, err := store.NormalizeHostMeta(tags, meta)
+	return true, t, m, err
 }
 
 func validateHostPayload(p *hostPayload) error {
@@ -354,6 +428,12 @@ func (s *Server) handleCreateHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	hasMeta, metaTags, metaVal, metaErr := applyHostMetaPayload(&p, nil)
+	if metaErr != nil {
+		writeError(w, http.StatusBadRequest, metaErr.Error())
+		return
+	}
+
 	created, err := s.store.CreateHost(&store.Host{
 		UserID:        u.ID,
 		Name:          p.Name,
@@ -373,6 +453,11 @@ func (s *Server) handleCreateHost(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "新增主機失敗")
 		return
+	}
+	if hasMeta {
+		if withMeta, err := s.store.UpdateHostMetadata(u.ID, created.ID, metaTags, metaVal); err == nil {
+			created = withMeta
+		}
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"host": created})
 }
@@ -442,6 +527,11 @@ func (s *Server) handleUpdateHost(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "主機不可將自己設為跳板機")
 		return
 	}
+	hasMeta, metaTags, metaVal, metaErr := applyHostMetaPayload(&p, existing)
+	if metaErr != nil {
+		writeError(w, http.StatusBadRequest, metaErr.Error())
+		return
+	}
 
 	updated, err := s.store.UpdateHost(&store.Host{
 		ID:            id,
@@ -463,6 +553,11 @@ func (s *Server) handleUpdateHost(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "更新主機失敗")
 		return
+	}
+	if hasMeta {
+		if withMeta, err := s.store.UpdateHostMetadata(u.ID, id, metaTags, metaVal); err == nil {
+			updated = withMeta
+		}
 	}
 	s.sftp.Invalidate(u.ID, id)
 	writeJSON(w, http.StatusOK, map[string]any{"host": updated})
@@ -553,7 +648,7 @@ func (s *Server) buildJumpChain(userID, firstJumpID, excludeHostID int64) ([]ssh
 			return nil, fmt.Errorf("解密跳板機「%s」私鑰密碼失敗", jh.Name)
 		}
 
-		rev = append(rev, ssh.ConnectParams{
+		jp := ssh.ConnectParams{
 			Hostname:   jh.Hostname,
 			Port:       jh.Port,
 			Username:   jh.Username,
@@ -561,7 +656,9 @@ func (s *Server) buildJumpChain(userID, firstJumpID, excludeHostID int64) ([]ssh
 			Password:   pwd,
 			PrivateKey: key,
 			Passphrase: pass,
-		})
+		}
+		s.applyManagedKey(userID, jh, &jp)
+		rev = append(rev, jp)
 		curID = jh.JumpHostID
 	}
 
@@ -590,7 +687,7 @@ func (s *Server) buildHostConnectParams(userID int64, host *store.Host) (ssh.Con
 	if err != nil {
 		return ssh.ConnectParams{}, err
 	}
-	return ssh.ConnectParams{
+	params := ssh.ConnectParams{
 		Hostname:   host.Hostname,
 		Port:       host.Port,
 		Username:   host.Username,
@@ -599,7 +696,11 @@ func (s *Server) buildHostConnectParams(userID int64, host *store.Host) (ssh.Con
 		PrivateKey: privateKey,
 		Passphrase: passphrase,
 		JumpChain:  jumpChain,
-	}, nil
+	}
+	// WebTerm-managed key login (key_preferred / key_only) + auth recording.
+	// Applies to terminal, SFTP, metrics collector, readonly exec and actions.
+	s.applyManagedKey(userID, host, &params)
+	return params, nil
 }
 
 func (s *Server) handleTestHostSSH(w http.ResponseWriter, r *http.Request) {
@@ -649,8 +750,7 @@ func (s *Server) handleTestHostSSH(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	start := time.Now()
-	bundle, err := ssh.Dial(ssh.ConnectParams{
+	testParams := ssh.ConnectParams{
 		Hostname:   body.Hostname,
 		Port:       body.Port,
 		Username:   body.Username,
@@ -660,7 +760,22 @@ func (s *Server) handleTestHostSSH(w http.ResponseWriter, r *http.Request) {
 		Passphrase: passphrase,
 		Timeout:    8 * time.Second,
 		JumpChain:  jumpChain,
-	})
+	}
+	authMethod := ""
+	if body.HostID > 0 {
+		if existing, err := s.store.GetHost(u.ID, body.HostID); err == nil {
+			s.applyManagedKey(u.ID, existing, &testParams)
+			rec := testParams.OnAuth
+			testParams.OnAuth = func(o ssh.AuthOutcome) {
+				if o.Err == nil {
+					authMethod = describeAuth(o)
+				}
+				rec(o)
+			}
+		}
+	}
+	start := time.Now()
+	bundle, err := ssh.Dial(testParams)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":      false,
@@ -673,10 +788,14 @@ func (s *Server) handleTestHostSSH(w http.ResponseWriter, r *http.Request) {
 	if len(jumpChain) > 0 {
 		msg = fmt.Sprintf("經由 %d 層跳板機 SSH 連線成功（%d ms）", len(jumpChain), time.Since(start).Milliseconds())
 	}
+	if authMethod != "" {
+		msg += "，登入方式：" + authMethod
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"latency_ms": time.Since(start).Milliseconds(),
-		"message":    msg,
+		"auth_method": authMethod,
+		"ok":          true,
+		"latency_ms":  time.Since(start).Milliseconds(),
+		"message":     msg,
 	})
 }
 
@@ -769,4 +888,39 @@ func (s *Server) handleWSQuickSSH(w http.ResponseWriter, r *http.Request) {
 		PrivateKey: msg.PrivateKey,
 		Passphrase: msg.Passphrase,
 	}, msg.Cols, msg.Rows)
+}
+
+// handleUpdateHostMetadata updates only tags / metadata (browser session).
+func (s *Server) handleUpdateHostMetadata(w http.ResponseWriter, r *http.Request) {
+	u := auth.UserFromContext(r.Context())
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "無效的主機 ID")
+		return
+	}
+	existing, err := s.store.GetHost(u.ID, id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "找不到該主機")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "讀取主機失敗")
+		return
+	}
+	var p hostPayload
+	if err := decodeJSON(r, &p); err != nil {
+		writeError(w, http.StatusBadRequest, "請求格式錯誤，請傳入 {\"tags\": [...], \"metadata\": {...}}")
+		return
+	}
+	_, tags, meta, err := applyHostMetaPayload(&p, existing)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	updated, err := s.store.UpdateHostMetadata(u.ID, id, tags, meta)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "更新主機中繼資料失敗")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"host": updated})
 }

@@ -92,18 +92,7 @@ func (s *Server) handleCreateAPIToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	validScopes := map[string]bool{
-		"hosts:read":     true,
-		"exec:readonly":  true,
-		"exec:remediate": true,
-	}
-	scopes := make([]string, 0, len(body.Scopes))
-	for _, sc := range body.Scopes {
-		sc = strings.TrimSpace(sc)
-		if validScopes[sc] {
-			scopes = append(scopes, sc)
-		}
-	}
+	scopes := filterValidScopes(body.Scopes)
 	if len(scopes) == 0 {
 		if body.Scope == "readonly" {
 			scopes = []string{"hosts:read"}

@@ -38,8 +38,19 @@ export interface Host {
   remote_dir: string;
   jump_host_id: number;
   notes: string;
+  tags?: string[];
+  metadata?: HostMetadata;
   created_at: string;
   updated_at: string;
+}
+
+// Non-sensitive host context returned by the automation API (never put secrets here).
+export interface HostMetadata {
+  role: string;
+  cluster: string;
+  internal_ip: string;
+  shared_storage_id: string;
+  depends_on: string[];
 }
 
 export interface HostFormPayload {
@@ -59,6 +70,8 @@ export interface HostFormPayload {
   remote_dir?: string;
   jump_host_id?: number;
   notes: string;
+  tags?: string[];
+  metadata?: HostMetadata;
 }
 
 export interface QuickConnectParams {
@@ -204,4 +217,203 @@ export interface APIAuditLogEntry {
   exit_code: number | null;
   duration_ms: number;
   created_at: string;
+}
+
+export interface MetricsAlertThresholds {
+  load_per_core_warning: number;
+  load_per_core_warning_sec: number;
+  load_per_core_critical: number;
+  load_per_core_critical_sec: number;
+  iowait_pct_warning: number;
+  iowait_pct_warning_sec: number;
+  iowait_pct_critical: number;
+  iowait_pct_critical_sec: number;
+  psi_io_some_pct_warning: number;
+  psi_io_some_pct_warning_sec: number;
+  disk_pct_warning: number;
+  disk_pct_critical: number;
+  swap_pct_warning: number;
+  swap_rising_window_sec: number;
+  unreachable_consecutive_failures: number;
+  critical_services: string[];
+  resolve_ratio: number;
+  disk_resolve_margin_pct: number;
+  resolve_samples: number;
+}
+
+export interface MetricsSettings {
+  enabled: boolean;
+  monitored_groups: string[];
+  fast_groups: string[];
+  fast_interval_sec: number;
+  normal_interval_sec: number;
+  excluded_addresses: string[];
+  concurrency: number;
+  timeout_sec: number;
+  backoff_after_failures: number;
+  backoff_interval_sec: number;
+  raw_retention_days: number;
+  rollup_retention_days: number;
+  alerts: MetricsAlertThresholds;
+}
+
+export interface MetricsHostStatus {
+  host_id: string;
+  host_ids: string[];
+  endpoint_key: string;
+  name: string;
+  display_name: string;
+  address: string;
+  groups: string[];
+  interval_sec: number;
+  collected_at: string | null;
+  metrics_collected_at: string | null;
+  age_sec: number | null;
+  stale: boolean;
+  ok: boolean;
+  error_code: string | null;
+  error: string | null;
+  duration_ms: number;
+  consecutive_failures: number;
+  in_backoff: boolean;
+  next_attempt_at: string;
+  collector_version: string | null;
+  metrics: {
+    load1: number | null;
+    load_per_core: number | null;
+    cpu_pct: number | null;
+    iowait_pct: number | null;
+    disk_max_pct: number | null;
+    mem_used_bytes: number | null;
+    mem_total_bytes: number | null;
+    [key: string]: unknown;
+  } | null;
+}
+
+export interface MetricsStatusResponse {
+  health: {
+    enabled: boolean;
+    running: boolean;
+    targets: number;
+    in_flight: number;
+    queue_backlog: number;
+    open_ssh_connections: number;
+    rounds_total: number;
+    rounds_failed: number;
+    collector_version: string;
+    last_success_at: string | null;
+  };
+  hosts: MetricsHostStatus[];
+  alerts: { severity: 'warning' | 'critical'; message: string }[];
+}
+
+export interface MaintenanceWindow {
+  days: number[]; // 0 = Sunday … 6 = Saturday (Asia/Taipei)
+  start: string; // HH:MM
+  end: string; // HH:MM (earlier than start = overnight)
+}
+
+export interface RemediationSettings {
+  enabled: boolean;
+  l3_mode: 'maintenance_window';
+  maintenance_windows: MaintenanceWindow[];
+  global_concurrency: number;
+  jobs_per_token_per_min: number;
+  reboot_recovery_sec: number;
+}
+
+export interface ActionJob {
+  job_id: string;
+  action: string;
+  params: Record<string, unknown>;
+  reason: string;
+  host_id: string;
+  host_name: string;
+  endpoint_key: string;
+  risk_level: 'L1' | 'L2' | 'L3';
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'timed_out' | 'rejected';
+  done: boolean;
+  error_code: string | null;
+  exit_code: number | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  output_tail: string;
+  output_truncated: boolean;
+  result: Record<string, unknown> | null;
+  host_recovered_at: string | null;
+  warnings: string[];
+  idempotency_key: string;
+  token_name: string;
+  client_ip: string;
+}
+
+// ---- WebTerm-managed SSH login keys ----
+export type KeyMode = '' | 'key_preferred' | 'key_only';
+
+export interface ManagedSSHKey {
+  id: number;
+  name: string;
+  algorithm: string;
+  public_key: string;
+  fingerprint: string;
+  status: 'active' | 'standby' | 'retiring' | 'retired';
+  created_at: string;
+  activated_at: string | null;
+  retired_at: string | null;
+}
+
+export interface HostKeyInstall {
+  host_id: number;
+  key_id: number;
+  installed_at: string;
+  verified_at: string | null;
+  removed_at: string | null;
+}
+
+export interface HostAuthStatus {
+  host_id: number;
+  last_method: string;
+  last_fingerprint: string;
+  last_managed_key: boolean;
+  last_at: string | null;
+  last_fallback_at: string | null;
+  last_error: string;
+  fallback_count: number;
+  key_ok_count: number;
+}
+
+export interface SSHKeyHostRow {
+  id: number;
+  public_id: string;
+  name: string;
+  group: string;
+  address: string;
+  port: number;
+  username: string;
+  key_mode: KeyMode;
+  installs: HostKeyInstall[];
+  auth: HostAuthStatus | null;
+  active_key_verified: boolean;
+  standby_key_verified: boolean;
+}
+
+export interface HostAuthEvent {
+  id: number;
+  host_id: number;
+  host_name: string;
+  event: string;
+  detail: string;
+  created_at: string;
+}
+
+export interface SSHKeyInstallResult {
+  ok: boolean;
+  error?: string;
+  added: number;
+  already_present: number;
+  keys: { key_id: number; status: string; fingerprint: string; verified: boolean; error: string }[];
+  authorized_keys_file: string;
+  sshd: string[] | null;
+  key_mode_set: boolean;
 }

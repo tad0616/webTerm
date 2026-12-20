@@ -44,6 +44,12 @@ export function HostModal({
   const [remoteDir, setRemoteDir] = useState('');
   const [jumpHostId, setJumpHostId] = useState<number>(0);
   const [notes, setNotes] = useState('');
+  const [tagsText, setTagsText] = useState('');
+  const [role, setRole] = useState('');
+  const [cluster, setCluster] = useState('');
+  const [internalIP, setInternalIP] = useState('');
+  const [sharedStorage, setSharedStorage] = useState('');
+  const [dependsText, setDependsText] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -71,6 +77,12 @@ export function HostModal({
         setRemoteDir(host.remote_dir || '');
         setJumpHostId(host.jump_host_id || 0);
         setNotes(host.notes || '');
+        setTagsText((host.tags || []).join(', '));
+        setRole(host.metadata?.role || '');
+        setCluster(host.metadata?.cluster || '');
+        setInternalIP(host.metadata?.internal_ip || '');
+        setSharedStorage(host.metadata?.shared_storage_id || '');
+        setDependsText((host.metadata?.depends_on || []).join(', '));
       } else {
         setName('');
         setGroupName(existingGroups[0] || '預設分組');
@@ -82,6 +94,12 @@ export function HostModal({
         setRemoteDir('');
         setJumpHostId(0);
         setNotes('');
+        setTagsText('');
+        setRole('');
+        setCluster('');
+        setInternalIP('');
+        setSharedStorage('');
+        setDependsText('');
       }
 
       if (!dialog.open) {
@@ -150,6 +168,14 @@ export function HostModal({
           remote_dir: remoteDir.trim(),
           jump_host_id: jumpHostId,
           notes,
+          tags: splitList(tagsText),
+          metadata: {
+            role: role.trim(),
+            cluster: cluster.trim(),
+            internal_ip: internalIP.trim(),
+            shared_storage_id: sharedStorage.trim(),
+            depends_on: splitList(dependsText),
+          },
         },
         mode === 'edit' && host ? host.id : undefined
       );
@@ -425,6 +451,51 @@ export function HostModal({
                   onChange={(e) => setNotes(e.target.value)}
                 />
               </div>
+              <details className="host-meta-details">
+                <summary style={{ cursor: 'pointer', fontSize: 13 }}>
+                  自動化中繼資料（選填：標籤、角色、叢集、共享儲存）
+                </summary>
+                <div className="hint-text" style={{ margin: '6px 0' }}>
+                  這些欄位會透過 Automation API（<code>/api/v1/hosts</code>）提供給 Muse 判斷叢集與相依關係；備註不會。請勿填入密碼等機密。
+                </div>
+                <div className="field-row">
+                  <div className="field">
+                    <label htmlFor="host-tags">標籤（逗號分隔）</label>
+                    <input id="host-tags" type="text" placeholder="例如：schoolweb, nfs" value={tagsText} onChange={(e) => setTagsText(e.target.value)} />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="host-role">角色</label>
+                    <input id="host-role" type="text" list="host-role-options" placeholder="db / web / panel / backup" value={role} onChange={(e) => setRole(e.target.value)} />
+                    <datalist id="host-role-options">
+                      <option value="db" />
+                      <option value="web" />
+                      <option value="panel" />
+                      <option value="backup" />
+                      <option value="proxy" />
+                    </datalist>
+                  </div>
+                </div>
+                <div className="field-row">
+                  <div className="field">
+                    <label htmlFor="host-cluster">叢集</label>
+                    <input id="host-cluster" type="text" placeholder="例如：schoolweb" value={cluster} onChange={(e) => setCluster(e.target.value)} />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="host-internal-ip">內網 IP</label>
+                    <input id="host-internal-ip" type="text" placeholder="例如：10.0.0.84" value={internalIP} onChange={(e) => setInternalIP(e.target.value)} />
+                  </div>
+                </div>
+                <div className="field-row">
+                  <div className="field">
+                    <label htmlFor="host-shared-storage">共享儲存 ID</label>
+                    <input id="host-shared-storage" type="text" placeholder="共用同一 NFS 的主機填相同值，例如 nfs-schoolweb" value={sharedStorage} onChange={(e) => setSharedStorage(e.target.value)} />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="host-depends">相依主機（逗號分隔）</label>
+                    <input id="host-depends" type="text" placeholder="例如：schooldb1, schooldb2" value={dependsText} onChange={(e) => setDependsText(e.target.value)} />
+                  </div>
+                </div>
+              </details>
             </>
           )}
 
@@ -452,4 +523,11 @@ export function HostModal({
       </form>
     </dialog>
   );
+}
+
+function splitList(text: string): string[] {
+  return text
+    .split(/[,，\n]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
 }

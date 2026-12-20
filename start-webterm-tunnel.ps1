@@ -1,8 +1,8 @@
 ﻿# WebTerm + SSH Reverse Tunnel Auto-Reconnect Daemon (Win11)
-# 同時守護本機 webterm.exe (127.0.0.1:8080) 與連往 webterm.example.com 的 SSH 反向通道。
+# 同時守護本機 webterm.exe (127.0.0.1:8080) 與 SSH 反向通道（遠端主機設定在 webterm.local.ps1，見 webterm.local.example.ps1）。
 
 param(
-    [string]$RemoteHost = "root@webterm.example.com",
+    [string]$RemoteHost = "",
     [int]$LocalPort = 8080,
     [int]$RemotePort = 8080,
     [string]$KeyPath = "$env:USERPROFILE\.ssh\id_ed25519",
@@ -10,6 +10,11 @@ param(
 )
 
 $ErrorActionPreference = "Continue"
+
+# 本機設定（不進 git）：$WebTermTunnelHost、$WebTermPublicUrl
+$LocalConfig = Join-Path $PSScriptRoot "webterm.local.ps1"
+if (Test-Path $LocalConfig) { . $LocalConfig }
+if (-not $RemoteHost) { $RemoteHost = $WebTermTunnelHost }
 $RootDir = $PSScriptRoot
 $ExePath = Join-Path $RootDir "webterm.exe"
 $DataDir = Join-Path $RootDir "data"
@@ -44,6 +49,11 @@ function Ensure-WebTermRunning {
         Start-Process -FilePath $ExePath -WorkingDirectory $RootDir -WindowStyle Hidden
         Start-Sleep -Seconds 1
     }
+}
+
+if (-not $RemoteHost) {
+    Write-Log "錯誤：未設定反向通道主機。請把 webterm.local.example.ps1 複製成 webterm.local.ps1 並填入 `$WebTermTunnelHost，或用 -RemoteHost 參數指定。"
+    exit 1
 }
 
 Write-Log "=== WebTerm 反向通道守護腳本啟動 ($RemoteHost : $RemotePort -> 127.0.0.1:$LocalPort) ==="

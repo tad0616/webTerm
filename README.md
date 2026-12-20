@@ -11,6 +11,9 @@
 - **多分頁 SSH 終端機**：頁籤拖曳排序、右鍵批次關閉、F5 重整自動還原分頁、底部群發指令列、常用指令庫、PuTTY 經典滑鼠模式（反白自動複製／右鍵貼上＋多行防呆）與手機 PWA 觸控快捷列。
 - **FileZilla 風格雙欄 SFTP 與線上編輯器**：左右雙欄連動、檔案大小差異對齊、Ctrl／Shift／Ctrl+A 檔案與資料夾批次上下傳與刪除、遠端檔案新建、權限設定（chmod 含遞迴）、複製遠端路徑、分割模式雙向路徑同步，以及內建 CodeMirror 6 多語言語法高亮編輯器（含 PHP、Smarty/TPL、conf、全螢幕、搜尋取代）。
 - **FreeFileSync 風格目錄同步**：支援更新／鏡像／雙向三種模式、萬用字元排除規則與執行前差異預覽。
+- **即時監測 Metrics API（第二期）**：伺服器端以固定唯讀腳本定時 SSH 收集主機 load／CPU／iowait／PSI／記憶體／磁碟／服務狀態（不需安裝 agent），保存 7 天原始資料＋30 天 5 分鐘彙總，內建門檻告警引擎；Muse 以 `metrics:read` 權限查詢 `/api/v1/metrics`、`/api/v1/alerts`。詳見 [METRICS.md](METRICS.md)。
+- **Automation API**：唯讀診斷白名單（版本化、可查詢）、非同步 job（狀態／取消／增量輸出）、具名修復動作（apt 升級、reboot、服務重啟等；預設停用、L3 需維護窗口、逐筆稽核，見 [REMEDIATION.md](REMEDIATION.md)）、主機標籤與中繼資料。詳見 [AUTOMATION-API.md](AUTOMATION-API.md)。
+- **WebTerm 專用 SSH 金鑰登入**：WebTerm 產生 Ed25519 金鑰（私鑰加密保存、不可匯出），逐台確認後一鍵安裝公鑰；每台可選密碼／金鑰優先（失敗退回密碼並記錄）／只用金鑰，支援金鑰輪替。詳見 [SSH-KEYS.md](SSH-KEYS.md)。
 - **內網網頁代理與雲端偏好設定**：透過 WebTerm 主機代理瀏覽網段受限面板（如 aaPanel）；6 套深／淺色主題與字體大小設定同步儲存於後端資料庫。
 
 ---
@@ -122,3 +125,4 @@ server {
 | `WEBTERM_DATA_DIR` | `./data` | SQLite 資料庫與加密主金鑰（`.master.key`）存放目錄 |
 | `WEBTERM_MASTER_KEY` | 自動產生 | 選填，64 位十六進位字串（32 bytes），用於加密儲存的主機帳密與私鑰 |
 | `WEBTERM_SECURE_COOKIE` | `false` | 設為 `true` 強制 Cookie 僅透過 HTTPS 傳送（自動也會偵測 `X-Forwarded-Proto: https`） |
+| `WEBTERM_METRICS_DISABLED` | `false` | 設為 `true` 時不啟動即時監測 collector（監測範圍、排除清單等其餘設定在 UI「安全設定 → 即時監測」） |

@@ -88,25 +88,30 @@ type WebBookmark struct {
 }
 
 type Host struct {
-	ID            int64     `json:"id"`
-	PublicID      string    `json:"public_id"`
-	UserID        int64     `json:"-"`
-	Name          string    `json:"name"`
-	GroupName     string    `json:"group_name"`
-	Hostname      string    `json:"hostname"`
-	Port          int       `json:"port"`
-	Username      string    `json:"username"`
-	AuthType      string    `json:"auth_type"` // "password" or "key"
-	PasswordEnc   string    `json:"-"`
-	PrivateKeyEnc string    `json:"-"`
-	PassphraseEnc string    `json:"-"`
-	HasPassword   bool      `json:"has_password"`
-	HasPrivateKey bool      `json:"has_private_key"`
-	HasPassphrase bool      `json:"has_passphrase"`
-	LocalDir      string    `json:"local_dir"`
-	RemoteDir     string    `json:"remote_dir"`
-	JumpHostID    int64     `json:"jump_host_id"`
-	Notes         string    `json:"notes"`
+	ID            int64        `json:"id"`
+	PublicID      string       `json:"public_id"`
+	UserID        int64        `json:"-"`
+	Name          string       `json:"name"`
+	GroupName     string       `json:"group_name"`
+	Hostname      string       `json:"hostname"`
+	Port          int          `json:"port"`
+	Username      string       `json:"username"`
+	AuthType      string       `json:"auth_type"` // "password" or "key"
+	PasswordEnc   string       `json:"-"`
+	PrivateKeyEnc string       `json:"-"`
+	PassphraseEnc string       `json:"-"`
+	HasPassword   bool         `json:"has_password"`
+	HasPrivateKey bool         `json:"has_private_key"`
+	HasPassphrase bool         `json:"has_passphrase"`
+	LocalDir      string       `json:"local_dir"`
+	RemoteDir     string       `json:"remote_dir"`
+	JumpHostID    int64        `json:"jump_host_id"`
+	Notes         string       `json:"notes"`
+	Tags          []string     `json:"tags"`
+	Metadata      HostMetadata `json:"metadata"`
+	KeyMode       string       `json:"key_mode"` // WebTerm-managed key login: "", key_preferred, key_only
+	tagsRaw       string
+	metaRaw       string
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
 }
@@ -128,10 +133,13 @@ type APIToken struct {
 	CreatedAt     time.Time  `json:"created_at"`
 }
 
+// HasScope reports whether the token has scope s. "a|b" means any of a or b.
 func (t *APIToken) HasScope(s string) bool {
-	for _, sc := range t.Scopes {
-		if sc == s {
-			return true
+	for _, want := range strings.Split(s, "|") {
+		for _, sc := range t.Scopes {
+			if sc == want {
+				return true
+			}
 		}
 	}
 	return false
@@ -347,6 +355,9 @@ CREATE INDEX IF NOT EXISTS idx_api_audit_logs_user ON api_audit_logs(user_id, cr
 	_, _ = s.db.Exec(`ALTER TABLE hosts ADD COLUMN local_dir TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE hosts ADD COLUMN remote_dir TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE hosts ADD COLUMN jump_host_id INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE hosts ADD COLUMN tags TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE hosts ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'`)
+	_, _ = s.db.Exec(`ALTER TABLE hosts ADD COLUMN key_mode TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE api_tokens ADD COLUMN scopes TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE api_tokens ADD COLUMN allowed_groups TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE api_tokens ADD COLUMN ip_allowlist TEXT NOT NULL DEFAULT ''`)
@@ -371,6 +382,17 @@ CREATE INDEX IF NOT EXISTS idx_api_audit_logs_user ON api_audit_logs(user_id, cr
 
 	// Backfill scopes for any legacy tokens created before V1.
 	_, _ = s.db.Exec(`UPDATE api_tokens SET scopes = CASE WHEN scope = 'readonly' THEN 'hosts:read' ELSE 'hosts:read,exec:readonly' END WHERE scopes = ''`)
+
+	// Metrics (第二期：即時監測) tables.
+	if err := s.migrateMetrics(); err != nil {
+		return fmt.Errorf("migrate metrics: %w", err)
+	}
+	if err := s.migrateActionJobs(); err != nil {
+		return fmt.Errorf("migrate action jobs: %w", err)
+	}
+	if err := s.migrateSSHKeys(); err != nil {
+		return fmt.Errorf("migrate ssh keys: %w", err)
+	}
 	return nil
 }
 
@@ -520,7 +542,7 @@ func (s *Store) PruneExpiredSessions() error {
 func (s *Store) ListHosts(userID int64) ([]Host, error) {
 	rows, err := s.db.Query(`
 		SELECT id, public_id, user_id, name, group_name, hostname, port, username, auth_type,
-		       password_enc, private_key_enc, passphrase_enc, local_dir, remote_dir, jump_host_id, notes, created_at, updated_at
+		       password_enc, private_key_enc, passphrase_enc, local_dir, remote_dir, jump_host_id, notes, tags, metadata_json, key_mode, created_at, updated_at
 		FROM hosts
 		WHERE user_id = ?
 		ORDER BY group_name COLLATE NOCASE ASC, name COLLATE NOCASE ASC
@@ -535,13 +557,14 @@ func (s *Store) ListHosts(userID int64) ([]Host, error) {
 		var h Host
 		if err := rows.Scan(
 			&h.ID, &h.PublicID, &h.UserID, &h.Name, &h.GroupName, &h.Hostname, &h.Port, &h.Username, &h.AuthType,
-			&h.PasswordEnc, &h.PrivateKeyEnc, &h.PassphraseEnc, &h.LocalDir, &h.RemoteDir, &h.JumpHostID, &h.Notes, &h.CreatedAt, &h.UpdatedAt,
+			&h.PasswordEnc, &h.PrivateKeyEnc, &h.PassphraseEnc, &h.LocalDir, &h.RemoteDir, &h.JumpHostID, &h.Notes, &h.tagsRaw, &h.metaRaw, &h.KeyMode, &h.CreatedAt, &h.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
 		h.HasPassword = h.PasswordEnc != ""
 		h.HasPrivateKey = h.PrivateKeyEnc != ""
 		h.HasPassphrase = h.PassphraseEnc != ""
+		h.decodeMeta()
 		hosts = append(hosts, h)
 	}
 	return hosts, rows.Err()
@@ -551,12 +574,12 @@ func (s *Store) GetHost(userID, hostID int64) (*Host, error) {
 	var h Host
 	err := s.db.QueryRow(`
 		SELECT id, public_id, user_id, name, group_name, hostname, port, username, auth_type,
-		       password_enc, private_key_enc, passphrase_enc, local_dir, remote_dir, jump_host_id, notes, created_at, updated_at
+		       password_enc, private_key_enc, passphrase_enc, local_dir, remote_dir, jump_host_id, notes, tags, metadata_json, key_mode, created_at, updated_at
 		FROM hosts
 		WHERE id = ? AND user_id = ?
 	`, hostID, userID).Scan(
 		&h.ID, &h.PublicID, &h.UserID, &h.Name, &h.GroupName, &h.Hostname, &h.Port, &h.Username, &h.AuthType,
-		&h.PasswordEnc, &h.PrivateKeyEnc, &h.PassphraseEnc, &h.LocalDir, &h.RemoteDir, &h.JumpHostID, &h.Notes, &h.CreatedAt, &h.UpdatedAt,
+		&h.PasswordEnc, &h.PrivateKeyEnc, &h.PassphraseEnc, &h.LocalDir, &h.RemoteDir, &h.JumpHostID, &h.Notes, &h.tagsRaw, &h.metaRaw, &h.KeyMode, &h.CreatedAt, &h.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -567,6 +590,7 @@ func (s *Store) GetHost(userID, hostID int64) (*Host, error) {
 	h.HasPassword = h.PasswordEnc != ""
 	h.HasPrivateKey = h.PrivateKeyEnc != ""
 	h.HasPassphrase = h.PassphraseEnc != ""
+	h.decodeMeta()
 	return &h, nil
 }
 
@@ -574,12 +598,12 @@ func (s *Store) GetHostByPublicID(userID int64, publicID string) (*Host, error) 
 	var h Host
 	err := s.db.QueryRow(`
 		SELECT id, public_id, user_id, name, group_name, hostname, port, username, auth_type,
-		       password_enc, private_key_enc, passphrase_enc, local_dir, remote_dir, jump_host_id, notes, created_at, updated_at
+		       password_enc, private_key_enc, passphrase_enc, local_dir, remote_dir, jump_host_id, notes, tags, metadata_json, key_mode, created_at, updated_at
 		FROM hosts
 		WHERE public_id = ? AND user_id = ?
 	`, publicID, userID).Scan(
 		&h.ID, &h.PublicID, &h.UserID, &h.Name, &h.GroupName, &h.Hostname, &h.Port, &h.Username, &h.AuthType,
-		&h.PasswordEnc, &h.PrivateKeyEnc, &h.PassphraseEnc, &h.LocalDir, &h.RemoteDir, &h.JumpHostID, &h.Notes, &h.CreatedAt, &h.UpdatedAt,
+		&h.PasswordEnc, &h.PrivateKeyEnc, &h.PassphraseEnc, &h.LocalDir, &h.RemoteDir, &h.JumpHostID, &h.Notes, &h.tagsRaw, &h.metaRaw, &h.KeyMode, &h.CreatedAt, &h.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -590,6 +614,7 @@ func (s *Store) GetHostByPublicID(userID int64, publicID string) (*Host, error) 
 	h.HasPassword = h.PasswordEnc != ""
 	h.HasPrivateKey = h.PrivateKeyEnc != ""
 	h.HasPassphrase = h.PassphraseEnc != ""
+	h.decodeMeta()
 	return &h, nil
 }
 

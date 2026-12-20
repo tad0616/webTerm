@@ -3,37 +3,38 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	gossh "golang.org/x/crypto/ssh"
 	"webterm/internal/auth"
-	"webterm/internal/ssh"
 	"webterm/internal/store"
 )
 
 const (
-	v1RateLimitPerMin = 60
-	v1MaxConcurrent   = 2
-	v1MaxOutputBytes  = 64 * 1024
+	v1RateLimitPerMin    = 60
+	v1MaxConcurrent      = 2
+	v1MaxOutputBytes     = 64 * 1024
+	v1AsyncMaxTimeoutSec = 600
 )
 
 type v1ExecResult struct {
-	HostID     string   `json:"host_id"`
-	Argv       []string `json:"argv"`
-	ExitCode   int      `json:"exit_code"`
-	Stdout     string   `json:"stdout"`
-	Stderr     string   `json:"stderr"`
-	DurationMs int64    `json:"duration_ms"`
-	Truncated  bool     `json:"truncated"`
-	TimedOut   bool     `json:"-"`
-	DialErr    string   `json:"-"`
+	RequestID        string   `json:"request_id"`
+	HostID           string   `json:"host_id"`
+	Argv             []string `json:"argv"`
+	ExitCode         int      `json:"exit_code"`
+	Stdout           string   `json:"stdout"`
+	Stderr           string   `json:"stderr"`
+	DurationMs       int64    `json:"duration_ms"`
+	TimeoutSec       int      `json:"timeout_sec"`
+	Truncated        bool     `json:"truncated"`
+	RemoteProcess    string   `json:"remote_process"`
+	AllowlistVersion string   `json:"allowlist_version"`
+	TimedOut         bool     `json:"-"`
+	DialErr          string   `json:"-"`
 }
 
 type v1ExecRunner func(ctx context.Context, userID int64, host *store.Host, argv []string, timeout time.Duration) v1ExecResult
@@ -58,8 +59,63 @@ func newTokenRateLimiter(perMin, maxConc int) *tokenRateLimiter {
 	}
 }
 
-// Acquire returns (allowed, retryAfterSeconds, releaseFn).
+// rateDecision describes the outcome of a limiter check (used for 429 bodies and
+// X-RateLimit-* headers).
+type rateDecision struct {
+	Allowed    bool
+	LimitType  string // "rate" (per-minute quota) or "concurrency"
+	Limit      int    // per-minute quota
+	Remaining  int    // requests left in the current 60 s window
+	ResetAt    time.Time
+	RetryAfter int // seconds
+	MaxConc    int
+	InFlight   int
+}
+
+// Acquire returns (allowed, retryAfterSeconds, releaseFn). Kept for existing callers.
 func (l *tokenRateLimiter) Acquire(tokenID int64) (bool, int, func()) {
+	d, release := l.AcquireDetailed(tokenID)
+	return d.Allowed, d.RetryAfter, release
+}
+
+// Peek reports what AcquireDetailed would decide, without consuming quota.
+func (l *tokenRateLimiter) Peek(tokenID int64) rateDecision {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	d := rateDecision{Limit: l.perMin, MaxConc: l.maxConc, ResetAt: now.Add(time.Minute), Allowed: true}
+	b := l.buckets[tokenID]
+	if b == nil {
+		d.Remaining = l.perMin
+		return d
+	}
+	n := 0
+	var oldest time.Time
+	for _, ts := range b.timestamps {
+		if ts.After(now.Add(-time.Minute)) {
+			if n == 0 {
+				oldest = ts
+			}
+			n++
+		}
+	}
+	d.InFlight = b.inFlight
+	d.Remaining = l.perMin - n
+	if n > 0 {
+		d.ResetAt = oldest.Add(time.Minute)
+	}
+	switch {
+	case n >= l.perMin:
+		d.Allowed, d.LimitType, d.Remaining = false, "rate", 0
+		d.RetryAfter = max(1, int(oldest.Add(time.Minute).Sub(now).Seconds())+1)
+	case b.inFlight >= l.maxConc:
+		d.Allowed, d.LimitType, d.RetryAfter = false, "concurrency", 2
+	}
+	return d
+}
+
+// AcquireDetailed checks the sliding one-minute quota and the concurrency cap.
+func (l *tokenRateLimiter) AcquireDetailed(tokenID int64) (rateDecision, func()) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -80,19 +136,34 @@ func (l *tokenRateLimiter) Acquire(tokenID int64) (bool, int, func()) {
 	}
 	b.timestamps = kept
 
+	d := rateDecision{Limit: l.perMin, MaxConc: l.maxConc, InFlight: b.inFlight}
+	d.ResetAt = now.Add(time.Minute)
+	if len(b.timestamps) > 0 {
+		d.ResetAt = b.timestamps[0].Add(time.Minute)
+	}
+
 	if len(b.timestamps) >= l.perMin {
 		retryAfter := int(b.timestamps[0].Add(1*time.Minute).Sub(now).Seconds()) + 1
 		if retryAfter < 1 {
 			retryAfter = 1
 		}
-		return false, retryAfter, nil
+		d.LimitType = "rate"
+		d.RetryAfter = retryAfter
+		d.Remaining = 0
+		return d, nil
 	}
 	if b.inFlight >= l.maxConc {
-		return false, 2, nil
+		d.LimitType = "concurrency"
+		d.RetryAfter = 2
+		d.Remaining = l.perMin - len(b.timestamps)
+		return d, nil
 	}
 
 	b.timestamps = append(b.timestamps, now)
 	b.inFlight++
+	d.Allowed = true
+	d.Remaining = l.perMin - len(b.timestamps)
+	d.InFlight = b.inFlight
 
 	released := false
 	release := func() {
@@ -106,7 +177,13 @@ func (l *tokenRateLimiter) Acquire(tokenID int64) (bool, int, func()) {
 			b.inFlight--
 		}
 	}
-	return true, 0, release
+	return d, release
+}
+
+func setRateLimitHeaders(w http.ResponseWriter, d rateDecision) {
+	w.Header().Set("X-RateLimit-Limit", strconv.Itoa(d.Limit))
+	w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(max(0, d.Remaining)))
+	w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(d.ResetAt.Unix(), 10))
 }
 
 func writeV1Error(w http.ResponseWriter, status int, code, message string) {
@@ -119,6 +196,13 @@ func writeV1Error(w http.ResponseWriter, status int, code, message string) {
 }
 
 func (s *Server) requireV1Token(requiredScope string, next func(http.ResponseWriter, *http.Request, *store.User, *store.APIToken)) http.HandlerFunc {
+	return s.requireV1TokenWithLimiter("exec", requiredScope, next)
+}
+
+// requireV1TokenWithLimiter authenticates a Bearer token, checks the scope and
+// applies the given per-token limiter (metrics endpoints use a separate quota
+// from exec so dashboards cannot starve inspections and vice versa).
+func (s *Server) requireV1TokenWithLimiter(quotaName, requiredScope string, next func(http.ResponseWriter, *http.Request, *store.User, *store.APIToken)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		clientIP := auth.ClientIP(r)
 		authz := strings.TrimSpace(r.Header.Get("Authorization"))
@@ -166,15 +250,43 @@ func (s *Server) requireV1Token(requiredScope string, next func(http.ResponseWri
 			return
 		}
 
-		allowed, retryAfter, release := s.tokenLimiter.Acquire(tok.ID)
-		if !allowed {
+		limiter := s.tokenLimiter // resolved per request so tests can swap limiters
+		if quotaName == "metrics" {
+			limiter = s.metricsLimiter
+		}
+		dec, release := limiter.AcquireDetailed(tok.ID)
+		setRateLimitHeaders(w, dec)
+		if !dec.Allowed {
+			summary := fmt.Sprintf("觸發 %s 配額每分鐘上限 %d 次", quotaName, dec.Limit)
+			msg := fmt.Sprintf("超過每分鐘 %d 次的速率上限（%s 配額），請於 %d 秒後再試", dec.Limit, quotaName, dec.RetryAfter)
+			code := ErrCodeRateLimited
+			if dec.LimitType == "concurrency" {
+				code = ErrCodeConcurrencyLimited
+				summary = fmt.Sprintf("觸發 %s 配額同時並發上限 %d", quotaName, dec.MaxConc)
+				msg = fmt.Sprintf("同時進行中的請求已達上限 %d（%s 配額），請於 %d 秒後再試", dec.MaxConc, quotaName, dec.RetryAfter)
+			}
 			s.store.AddAPIAuditLog(store.APIAuditLog{
 				UserID: u.ID, TokenID: tok.ID, TokenName: tok.Name, IP: clientIP,
-				Method: r.Method, Endpoint: r.URL.Path, Decision: "denied", ErrorCode: ErrCodeRateLimited,
-				ActionSummary: "觸發速率或並發上限",
+				Method: r.Method, Endpoint: r.URL.Path, Decision: "denied", ErrorCode: code,
+				ActionSummary: summary,
 			})
-			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-			writeV1Error(w, http.StatusTooManyRequests, ErrCodeRateLimited, "超過每分鐘速率或同時並發上限，請稍後再試")
+			w.Header().Set("Retry-After", strconv.Itoa(dec.RetryAfter))
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{
+				"error": map[string]any{
+					"code":    code,
+					"message": msg,
+					"details": map[string]any{
+						"quota":           quotaName,
+						"scope":           "token",
+						"limit_type":      dec.LimitType,
+						"limit_per_min":   dec.Limit,
+						"remaining":       max(0, dec.Remaining),
+						"max_concurrent":  dec.MaxConc,
+						"retry_after_sec": dec.RetryAfter,
+						"reset_at":        dec.ResetAt.UTC().Format(time.RFC3339),
+					},
+				},
+			})
 			return
 		}
 		defer release()
@@ -202,21 +314,25 @@ func (s *Server) handleV1Ping(w http.ResponseWriter, r *http.Request, u *store.U
 }
 
 type v1HostDTO struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	GroupPath   string   `json:"group_path"`
-	Address     string   `json:"address"`
-	Port        int      `json:"port"`
-	Username    string   `json:"username"`
-	Tags        []string `json:"tags"`
-	EndpointKey string   `json:"endpoint_key"`
-	UpdatedAt   string   `json:"updated_at"`
+	ID          string             `json:"id"`
+	Name        string             `json:"name"`
+	GroupPath   string             `json:"group_path"`
+	Address     string             `json:"address"`
+	Port        int                `json:"port"`
+	Username    string             `json:"username"`
+	Tags        []string           `json:"tags"`
+	Metadata    store.HostMetadata `json:"metadata"`
+	EndpointKey string             `json:"endpoint_key"`
+	UpdatedAt   string             `json:"updated_at"`
 }
 
 func (s *Server) handleV1ListHosts(w http.ResponseWriter, r *http.Request, u *store.User, tok *store.APIToken) {
 	start := time.Now()
 	q := r.URL.Query()
 	groupFilter := strings.TrimSpace(q.Get("group"))
+	tagFilter := strings.TrimSpace(q.Get("tag"))
+	roleFilter := strings.TrimSpace(q.Get("role"))
+	clusterFilter := strings.TrimSpace(q.Get("cluster"))
 	updatedSinceRaw := strings.TrimSpace(q.Get("updated_since"))
 
 	var updatedSince time.Time
@@ -269,6 +385,19 @@ func (s *Server) handleV1ListHosts(w http.ResponseWriter, r *http.Request, u *st
 		if !updatedSince.IsZero() && !h.UpdatedAt.UTC().After(updatedSince) {
 			continue
 		}
+		if tagFilter != "" && !containsFold(h.Tags, tagFilter) {
+			continue
+		}
+		if roleFilter != "" && !strings.EqualFold(h.Metadata.Role, roleFilter) {
+			continue
+		}
+		if clusterFilter != "" && !strings.EqualFold(h.Metadata.Cluster, clusterFilter) {
+			continue
+		}
+		tags := h.Tags
+		if tags == nil {
+			tags = []string{}
+		}
 		addr := strings.TrimSpace(h.Hostname)
 		filtered = append(filtered, v1HostDTO{
 			ID:          h.PublicID,
@@ -277,7 +406,8 @@ func (s *Server) handleV1ListHosts(w http.ResponseWriter, r *http.Request, u *st
 			Address:     addr,
 			Port:        h.Port,
 			Username:    h.Username,
-			Tags:        []string{},
+			Tags:        tags,
+			Metadata:    h.Metadata,
 			EndpointKey: fmt.Sprintf("%s:%d", strings.ToLower(addr), h.Port),
 			UpdatedAt:   h.UpdatedAt.UTC().Format(time.RFC3339),
 		})
@@ -318,9 +448,12 @@ func (s *Server) handleV1ExecHost(w http.ResponseWriter, r *http.Request, u *sto
 		return
 	}
 
+	requestID := newRequestID("req_")
+	w.Header().Set("X-Request-ID", requestID)
 	var body struct {
 		Argv       []string `json:"argv"`
 		TimeoutSec int      `json:"timeout_sec"`
+		Async      bool     `json:"async"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeV1Error(w, http.StatusBadRequest, ErrCodeInvalidRequest, "請求 JSON 格式錯誤，請傳入 {\"argv\": [...]}")
@@ -362,12 +495,49 @@ func (s *Server) handleV1ExecHost(w http.ResponseWriter, r *http.Request, u *sto
 		return
 	}
 
+	if body.Async {
+		timeout := normalizeAsyncTimeout(body.TimeoutSec)
+		job, existing, code := s.startAsyncExec(u, tok, host, body.Argv, timeout, clientIP)
+		switch code {
+		case ErrCodeJobAlreadyRunning:
+			v := s.jobs.view(existing, false)
+			writeJSON(w, http.StatusConflict, map[string]any{"error": map[string]any{
+				"code": ErrCodeJobAlreadyRunning, "message": "同一主機已有相同指令的 job 正在執行，請查詢該 job 而非重複執行",
+				"details": map[string]any{"job_id": existing.ID, "status_url": v.StatusURL},
+			}})
+			return
+		case ErrCodeConcurrencyLimited:
+			w.Header().Set("Retry-After", "10")
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": map[string]any{
+				"code": ErrCodeConcurrencyLimited, "message": fmt.Sprintf("此金鑰同時執行中的 async job 已達上限 %d，請等現有 job 結束", maxAsyncJobsPerToken),
+				"details": map[string]any{"quota": "async_jobs", "scope": "token", "limit_type": "concurrency", "max_concurrent": maxAsyncJobsPerToken, "retry_after_sec": 10},
+			}})
+			return
+		}
+		w.Header().Set("X-Request-ID", job.ID)
+		s.store.AddAPIAuditLog(store.APIAuditLog{
+			UserID: u.ID, TokenID: tok.ID, TokenName: tok.Name, IP: clientIP,
+			Method: r.Method, Endpoint: r.URL.Path, HostPublicID: host.PublicID, HostName: host.Name,
+			ActionSummary: truncateSummary("async " + job.ID + ": " + actionSummary), Decision: "allowed",
+			DurationMs: time.Since(start).Milliseconds(),
+		})
+		writeJSON(w, http.StatusAccepted, s.jobs.view(job, false))
+		return
+	}
+
 	timeout := normalizeExecTimeout(body.TimeoutSec)
 	runner := s.v1Exec
 	if runner == nil {
 		runner = s.defaultV1ExecRunner
 	}
 	res := runner(r.Context(), u.ID, host, body.Argv, timeout)
+	res.RequestID = requestID
+	res.AllowlistVersion = AllowlistVersion
+	res.TimeoutSec = int(timeout / time.Second)
+	if res.RemoteProcess == "" {
+		res.RemoteProcess = RemoteExited
+	}
+	actionSummary = truncateSummary(requestID + ": " + actionSummary)
 
 	exitCode := res.ExitCode
 	if res.TimedOut {
@@ -377,7 +547,20 @@ func (s *Server) handleV1ExecHost(w http.ResponseWriter, r *http.Request, u *sto
 			ActionSummary: actionSummary, Decision: "allowed", ErrorCode: ErrCodeTimeout,
 			ExitCode: &exitCode, DurationMs: res.DurationMs,
 		})
-		writeV1Error(w, http.StatusGatewayTimeout, ErrCodeTimeout, fmt.Sprintf("遠端指令執行超過 %d 秒上限已強制中止", int(timeout.Seconds())))
+		msg := fmt.Sprintf("遠端指令執行超過 %d 秒上限，已終止遠端程序", int(timeout.Seconds()))
+		if res.RemoteProcess == RemoteStillRunning {
+			msg = fmt.Sprintf("遠端指令執行超過 %d 秒上限；已送出終止訊號但遠端程序仍在執行", int(timeout.Seconds()))
+		} else if res.RemoteProcess == RemoteUnknown {
+			msg = fmt.Sprintf("遠端指令執行超過 %d 秒上限；無法確認遠端程序是否已結束", int(timeout.Seconds()))
+		}
+		writeJSON(w, http.StatusGatewayTimeout, map[string]any{"error": map[string]any{
+			"code": ErrCodeTimeout, "message": msg,
+			"details": map[string]any{
+				"request_id": requestID, "timeout_sec": int(timeout.Seconds()), "remote_process": res.RemoteProcess,
+				"stdout_partial": res.Stdout, "stderr_partial": res.Stderr, "truncated": res.Truncated,
+				"hint": "長時間指令請改用 {\"async\": true}，再以 GET /api/v1/jobs/{job_id} 查詢",
+			},
+		}})
 		return
 	}
 	if res.DialErr != "" {
@@ -387,7 +570,10 @@ func (s *Server) handleV1ExecHost(w http.ResponseWriter, r *http.Request, u *sto
 			ActionSummary: actionSummary, Decision: "allowed", ErrorCode: ErrCodeHostUnreachable,
 			DurationMs: res.DurationMs,
 		})
-		writeV1Error(w, http.StatusBadGateway, ErrCodeHostUnreachable, res.DialErr)
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": map[string]any{
+			"code": ErrCodeHostUnreachable, "message": res.DialErr,
+			"details": map[string]any{"request_id": requestID, "remote_process": res.RemoteProcess},
+		}})
 		return
 	}
 
@@ -401,84 +587,26 @@ func (s *Server) handleV1ExecHost(w http.ResponseWriter, r *http.Request, u *sto
 }
 
 func (s *Server) defaultV1ExecRunner(ctx context.Context, userID int64, host *store.Host, argv []string, timeout time.Duration) v1ExecResult {
-	start := time.Now()
-	res := v1ExecResult{
-		HostID:   host.PublicID,
-		Argv:     argv,
-		ExitCode: -1,
+	stdout, stderr := newLiveBuffer(v1MaxOutputBytes), newLiveBuffer(v1MaxOutputBytes)
+	rr := s.runRemote(ctx, userID, host, remoteRunSpec{
+		Command: FormatPOSIXArgv(argv), Timeout: timeout, Stdout: stdout, Stderr: stderr,
+	})
+	return v1ExecResult{
+		HostID: host.PublicID, Argv: argv, ExitCode: rr.ExitCode,
+		Stdout: stdout.String(), Stderr: stderr.String(), DurationMs: rr.Duration.Milliseconds(),
+		Truncated: stdout.Truncated() || stderr.Truncated(), RemoteProcess: rr.RemoteProcess,
+		TimedOut: rr.TimedOut, DialErr: rr.DialErr,
 	}
+}
 
-	params, err := s.buildHostConnectParams(userID, host)
-	if err != nil {
-		res.DialErr = err.Error()
-		res.DurationMs = time.Since(start).Milliseconds()
-		return res
+func normalizeAsyncTimeout(sec int) time.Duration {
+	if sec <= 0 {
+		sec = 300
 	}
-
-	bundle, err := ssh.Dial(params)
-	if err != nil {
-		res.DialErr = err.Error()
-		res.DurationMs = time.Since(start).Milliseconds()
-		return res
+	if sec > v1AsyncMaxTimeoutSec {
+		sec = v1AsyncMaxTimeoutSec
 	}
-	defer bundle.Close()
-
-	session, err := bundle.Client.NewSession()
-	if err != nil {
-		res.DialErr = fmt.Sprintf("建立 SSH Session 失敗: %v", err)
-		res.DurationMs = time.Since(start).Milliseconds()
-		return res
-	}
-	defer session.Close()
-
-	stdoutBuf := &limitedBuffer{limit: v1MaxOutputBytes}
-	stderrBuf := &limitedBuffer{limit: v1MaxOutputBytes}
-	session.Stdout = stdoutBuf
-	session.Stderr = stderrBuf
-	session.Stdin = io.NopCloser(strings.NewReader(""))
-
-	cmdStr := FormatPOSIXArgv(argv)
-	if err := session.Start(cmdStr); err != nil {
-		res.DialErr = fmt.Sprintf("啟動遠端指令失敗: %v", err)
-		res.DurationMs = time.Since(start).Milliseconds()
-		return res
-	}
-
-	done := make(chan error, 1)
-	go func() {
-		done <- session.Wait()
-	}()
-
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	select {
-	case err := <-done:
-		res.Stdout = stdoutBuf.buf.String()
-		res.Stderr = stderrBuf.buf.String()
-		res.Truncated = stdoutBuf.truncated || stderrBuf.truncated
-		if err == nil {
-			res.ExitCode = 0
-		} else {
-			var exitErr *gossh.ExitError
-			if errors.As(err, &exitErr) {
-				res.ExitCode = exitErr.ExitStatus()
-			} else {
-				res.DialErr = err.Error()
-			}
-		}
-	case <-runCtx.Done():
-		_ = session.Signal(gossh.SIGKILL)
-		_ = session.Close()
-		_ = bundle.Close()
-		res.Stdout = stdoutBuf.buf.String()
-		res.Stderr = stderrBuf.buf.String()
-		res.Truncated = stdoutBuf.truncated || stderrBuf.truncated
-		res.TimedOut = true
-	}
-
-	res.DurationMs = time.Since(start).Milliseconds()
-	return res
+	return time.Duration(sec) * time.Second
 }
 
 func (s *Server) handleV1OpenAPI(w http.ResponseWriter, r *http.Request) {
@@ -491,8 +619,8 @@ func (s *Server) handleV1OpenAPI(w http.ResponseWriter, r *http.Request) {
 		"openapi": "3.0.3",
 		"info": map[string]any{
 			"title":       "WebTerm Automation API",
-			"version":     "1.0.0",
-			"description": "Scoped, audited, readonly-first SSH inspection API for WebTerm.",
+			"version":     "1.2.0",
+			"description": openAPIDescription,
 		},
 		"servers": []map[string]string{{"url": serverURL}},
 		"components": map[string]any{
@@ -565,12 +693,24 @@ func (s *Server) handleV1OpenAPI(w http.ResponseWriter, r *http.Request) {
 					"responses": map[string]any{
 						"200": map[string]string{"description": "Structured execution result"},
 						"403": map[string]string{"description": "Forbidden scope, host out of scope, or blocked command/path"},
-						"429": map[string]string{"description": "Rate limited"},
+						"429": map[string]any{"$ref": "#/components/responses/RateLimited"},
 						"504": map[string]string{"description": "Execution timed out"},
 					},
 				},
 			},
 		},
 	}
+	addMetricsOpenAPI(spec)
+	addExecOpenAPI(spec)
+	addHostsOpenAPI(spec)
 	writeJSON(w, http.StatusOK, spec)
+}
+
+func containsFold(list []string, v string) bool {
+	for _, x := range list {
+		if strings.EqualFold(x, v) {
+			return true
+		}
+	}
+	return false
 }

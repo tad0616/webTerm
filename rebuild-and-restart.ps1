@@ -6,6 +6,11 @@ $TunnelScript = Join-Path $RootDir "start-webterm-tunnel.ps1"
 $ExePath = Join-Path $RootDir "webterm.exe"
 $DataDir = Join-Path $RootDir "data"
 
+# 本機設定（不進 git）
+$LocalConfig = Join-Path $RootDir "webterm.local.ps1"
+if (Test-Path $LocalConfig) { . $LocalConfig }
+$TunnelHostName = if ($WebTermTunnelHost) { ($WebTermTunnelHost -split "@")[-1] } else { "" }
+
 Write-Host "=== WebTerm 一鍵重新編譯與更新 ===" -ForegroundColor Cyan
 
 Write-Host "[1/3] 正在停止現有 WebTerm 與通道服務..." -ForegroundColor Yellow
@@ -14,7 +19,7 @@ Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction Silen
     Where-Object { $_.CommandLine -like "*start-webterm-tunnel.ps1*" } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Get-CimInstance Win32_Process -Filter "Name='ssh.exe'" -ErrorAction SilentlyContinue |
-    Where-Object { $_.CommandLine -like "*webterm.example.com*" -and $_.CommandLine -like "*-R *" } |
+    Where-Object { $TunnelHostName -and $_.CommandLine -like "*$TunnelHostName*" -and $_.CommandLine -like "*-R *" } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Get-Process -Name "webterm" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 600
