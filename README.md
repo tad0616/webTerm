@@ -90,7 +90,7 @@ cd webTerm
 .\uninstall-autostart.ps1    # 移除開機自動啟動
 ```
 
-> **注意**：`start-webterm-tunnel.ps1` 預設會同時建立 SSH 反向通道；若不需要反向通道，或要連往自己的公開主機，請先修改該檔開頭 `param(...)` 中的 `$RemoteHost` 與 `$KeyPath`。單機本機使用直接執行 `webterm.exe` 即可。
+> **注意**：`start-webterm-tunnel.ps1` 與 `webterm-tray.ps1` 會讀取本機設定檔 `webterm.local.ps1`（已加入 `.gitignore`，不進 Git）。若要啟用反向通道，請先複製 `webterm.local.example.ps1` 為 `webterm.local.ps1` 並填入你的 `$WebTermTunnelHost` 與 `$WebTermPublicUrl`；單機本機使用直接執行 `webterm.exe` 即可。
 
 ### 三、在 Linux（Ubuntu / Debian）上部署
 

@@ -91,7 +91,7 @@ export function SecurityModal({
   ]);
   const [editingTokenId, setEditingTokenId] = useState<number | null>(null);
   const [editingScopes, setEditingScopes] = useState<string[]>([]);
-  const [newTokenGroups, setNewTokenGroups] = useState('tn');
+  const [newTokenGroups, setNewTokenGroups] = useState('');
   const [newTokenExpireDays, setNewTokenExpireDays] = useState<number>(90);
   const [createdRawToken, setCreatedRawToken] = useState<string | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
@@ -116,7 +116,7 @@ export function SecurityModal({
       setNewTokenName('');
       setNewTokenScopes(['hosts:read', 'exec:readonly', 'metrics:read']);
       setEditingTokenId(null);
-      setNewTokenGroups('tn');
+      setNewTokenGroups('');
       setNewTokenExpireDays(90);
       setCreatedRawToken(null);
       if (!dialog.open) {
@@ -689,7 +689,7 @@ curl -s -H "Authorization: Bearer ${rawToken}" "${base}/api/v1/metrics/health"`;
                     id="api-token-name"
                     type="text"
                     required
-                    placeholder="例如：Muse AI 台南 tn 巡檢"
+                    placeholder="例如：自動化主機巡檢"
                     value={newTokenName}
                     onChange={(e) => setNewTokenName(e.target.value)}
                   />
@@ -699,7 +699,7 @@ curl -s -H "Authorization: Bearer ${rawToken}" "${base}/api/v1/metrics/health"`;
                   <input
                     id="api-token-groups"
                     type="text"
-                    placeholder="例如：tn"
+                    placeholder="例如：prod"
                     value={newTokenGroups}
                     onChange={(e) => setNewTokenGroups(e.target.value)}
                   />

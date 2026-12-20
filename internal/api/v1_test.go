@@ -61,9 +61,9 @@ func setupTestServer(t *testing.T) (*Server, *http.ServeMux, *store.User, *store
 	}
 	clientHost, err := st.CreateHost(&store.Host{
 		UserID:      u.ID,
-		Name:        "client-kh-01",
-		GroupName:   "客戶/高雄",
-		Hostname:    "210.240.39.85",
+		Name:        "client-ext-01",
+		GroupName:   "客戶/外部",
+		Hostname:    "198.51.100.85",
 		Port:        22,
 		Username:    "root",
 		AuthType:    "password",

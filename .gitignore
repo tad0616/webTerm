@@ -6,3 +6,5 @@ webterm-linux-*
 .env
 *.tsbuildinfo
 webterm.local.ps1
+HANDOFF.md
+Claude outputs/

@@ -48,7 +48,7 @@ WebTerm 是**單一執行檔**（已內嵌前端介面、內建 SQLite 資料庫
 .\uninstall-autostart.ps1    # 移除
 ```
 
-> [!WARNING] 工作匣腳本同時會維持一條「SSH 反向通道」，預設的 `$RemoteHost` 是作者自己的主機（寫在 `start-webterm-tunnel.ps1` 開頭的 `param(...)`）。**如果你不需要反向通道，或是要用在自己的主機，請先修改該檔案的 `$RemoteHost`（以及金鑰路徑 `$KeyPath`），否則通道會一直連不上。** 只想在本機單機使用，直接執行 `webterm.exe` 即可，不需要這一節。
+> [!WARNING] 工作匣腳本同時會維持一條「SSH 反向通道」，請先將 `webterm.local.example.ps1` 複製為 `webterm.local.ps1` 並填入你的 `$WebTermTunnelHost` 與 `$WebTermPublicUrl`（此檔已加入 `.gitignore`，不會進 Git）。只想在本機單機使用，直接執行 `webterm.exe` 即可，不需要這一節。
 
 ### 搭配反向通道讓外網使用（選用，進階）
 
