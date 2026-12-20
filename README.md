@@ -55,6 +55,31 @@
 
 WebTerm 為**單一執行檔**（已內嵌前端與 SQLite），執行機器**不需安裝 Go、Node.js 或資料庫**。
 
+### 🤖 讓 AI 幫你自動安裝（最簡單）
+
+如果你有使用 **Antigravity、Claude Code、Codex、Cursor** 等 AI 開發助手，直接複製下方任一段提示詞貼給 AI，就能自動完成下載、環境檢查、編譯與啟動：
+
+**Windows 本機安裝提示詞：**
+
+```text
+請幫我安裝並啟動 WebTerm（https://github.com/tad0616/webTerm.git）：
+1. 先問我要安裝在哪個資料夾（預設 C:\webTerm），再用 git clone 下載專案。
+2. 檢查電腦是否已安裝 Go（版本依 go.mod）與 Node.js 20+，若缺少請協助安裝。
+3. 執行 .\build.ps1 編譯前端與 webterm.exe。
+4. 問我只要單機本機使用（直接啟動 .\webterm.exe），還是要安裝開機自動啟動的工作匣圖示與反向通道（若需要，協助複製 webterm.local.example.ps1 為 webterm.local.ps1 並執行 .\install-autostart.ps1）。
+5. 啟動完成後確認 http://localhost:8080 可正常回應，並提醒我首次開啟要建立管理員帳號與啟用 2FA。
+```
+
+**Linux（Ubuntu / Debian）伺服器部署提示詞：**
+
+```text
+請幫我在這台 Linux 主機安裝並部署 WebTerm（https://github.com/tad0616/webTerm.git），請參考專案內的 web/src/docs/INSTALL.md：
+1. 取得或編譯 webterm-linux-amd64，放到 /opt/webterm/webterm（確認是檔案且 chmod +x），並建立 /opt/webterm/data。
+2. 建立並啟用 /etc/systemd/system/webterm.service（監聽 127.0.0.1:8080、設定 WEBTERM_SECURE_COOKIE=true），以 curl -I http://127.0.0.1:8080/ 確認回傳 200 OK。
+3. 詢問我的網域名稱與偏好的網頁伺服器（Caddy、Nginx 或 aaPanel），協助設定 HTTPS 反向代理與 WebSocket 轉發（client_max_body_size 512M）。
+4. 驗證 https://<網域>/ 回傳 text/html 後回報給我，並提醒我建立管理員帳號與啟用 2FA。
+```
+
 ### 一、取得或編譯執行檔
 
 - **直接執行**：取得已編譯的 `webterm.exe`（Windows）或 `webterm-linux-amd64`（Linux x86_64）。
