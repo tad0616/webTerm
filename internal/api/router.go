@@ -567,6 +567,13 @@ func (s *Server) handleUpdateHost(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "更新主機失敗")
 		return
 	}
+	if !strings.EqualFold(existing.Hostname, updated.Hostname) || existing.Port != updated.Port || existing.Username != updated.Username {
+		if err := s.store.ResetHostKeyState(u.ID, id); err == nil {
+			if h, err := s.store.GetHost(u.ID, id); err == nil {
+				updated = h
+			}
+		}
+	}
 	if hasMeta {
 		if withMeta, err := s.store.UpdateHostMetadata(u.ID, id, metaTags, metaVal); err == nil {
 			updated = withMeta

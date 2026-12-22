@@ -385,14 +385,15 @@ export interface HostAuthStatus {
   key_ok_count: number;
 }
 
+/** One login account (user@address:port); every site on the same machine shares it. */
 export interface SSHKeyHostRow {
   id: number;
-  public_id: string;
-  name: string;
-  group: string;
+  account: string;
   address: string;
   port: number;
   username: string;
+  via: string;
+  sites: { id: number; name: string; group: string }[];
   key_mode: KeyMode;
   installs: HostKeyInstall[];
   auth: HostAuthStatus | null;

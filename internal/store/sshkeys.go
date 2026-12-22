@@ -273,6 +273,34 @@ func (s *Store) SetHostKeyMode(userID, hostID int64, mode string) error {
 	return nil
 }
 
+// SetHostsKeyMode sets the mode on several host entries (one login account) atomically.
+func (s *Store) SetHostsKeyMode(userID int64, hostIDs []int64, mode string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, id := range hostIDs {
+		if _, err := tx.Exec(`UPDATE hosts SET key_mode = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?`, mode, id, userID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ResetHostKeyState forgets key login state of an entry that now points at a
+// different login account, so the old machine's state does not carry over.
+func (s *Store) ResetHostKeyState(userID, hostID int64) error {
+	if err := s.SetHostKeyMode(userID, hostID, ""); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`DELETE FROM host_key_installs WHERE host_id = ?`, hostID); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM host_auth_status WHERE host_id = ?`, hostID)
+	return err
+}
+
 // RecordHostAuth updates the per-host auth status counters.
 func (s *Store) RecordHostAuth(hostID int64, method, fp string, managed, fallback bool, errMsg string, at time.Time) error {
 	ms := at.UnixMilli()

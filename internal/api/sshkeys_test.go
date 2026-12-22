@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"webterm/internal/auth"
 	"webterm/internal/ssh"
@@ -235,5 +236,95 @@ func TestIntegrationManagedKeyLogin(t *testing.T) {
 	rr = srv.runRemote(t.Context(), u.ID, h, remoteRunSpec{Command: "true", Timeout: 10e9, Stdout: newLiveBuffer(1024), Stderr: newLiveBuffer(1024)})
 	if rr.DialErr == "" {
 		t.Fatalf("key_only with missing key should fail, got %+v", rr)
+	}
+}
+
+// Keys are set per login account (user@host:port), not per site.
+func TestSSHKeysGroupedByAccount(t *testing.T) {
+	srv, mux, u, tn, client := setupTestServer(t)
+	add := func(name, host, user string, port int, jump int64) *store.Host {
+		h, err := srv.store.CreateHost(&store.Host{UserID: u.ID, Name: name, Hostname: host, Port: port, Username: user, AuthType: "password", JumpHostID: jump})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	site2 := add("site-2", tn.Hostname, "root", 22, 0)
+	other := add("www", tn.Hostname, "www", 22, 0)
+	jumped := add("via-jump", tn.Hostname, "root", 22, client.ID)
+	id := func(h *store.Host) map[string]string { return map[string]string{"id": strconv.FormatInt(h.ID, 10)} }
+	modeOf := func(h *store.Host) string {
+		x, _ := srv.store.GetHost(u.ID, h.ID)
+		x.PasswordEnc = ""
+		var p ssh.ConnectParams
+		srv.applyManagedKey(u.ID, x, &p)
+		return p.KeyMode
+	}
+	type row struct {
+		ID       int64        `json:"id"`
+		Username string       `json:"username"`
+		Address  string       `json:"address"`
+		Via      string       `json:"via"`
+		Sites    []sshKeySite `json:"sites"`
+		KeyMode  string       `json:"key_mode"`
+		ActiveOK bool         `json:"active_key_verified"`
+	}
+	list := func() []row {
+		rec := dashGet(mux, "/api/ssh-keys", sessionCookie(t, srv, u.ID))
+		var out struct{ Hosts []row }
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Hosts
+	}
+	find := func(user, via string) row {
+		for _, r := range list() {
+			if r.Address == tn.Hostname && r.Username == user && r.Via == via {
+				return r
+			}
+		}
+		t.Fatalf("no row %s via %q", user, via)
+		return row{}
+	}
+
+	if n := len(list()); n != 4 { // tn root, tn www, tn via jump, client
+		t.Fatalf("rows = %d, want 4", n)
+	}
+	if r := find("root", ""); len(r.Sites) != 2 || r.ID != tn.ID { // tn has a stored password
+		t.Fatalf("shared row: %+v", r)
+	}
+
+	k, err := srv.generateManagedKey(u.ID, "k", store.KeyStatusActive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Old per-site data: only one site was set up. The whole account follows it.
+	_ = srv.store.SetHostKeyMode(u.ID, tn.ID, ssh.KeyModePreferred)
+	_ = srv.store.MarkHostKeyVerified(tn.ID, k.ID, time.Now())
+	if r := find("root", ""); r.KeyMode != ssh.KeyModePreferred || !r.ActiveOK {
+		t.Fatalf("legacy merge: %+v", r)
+	}
+	if modeOf(site2) != ssh.KeyModePreferred || modeOf(other) != "" || modeOf(jumped) != "" {
+		t.Fatalf("modes: site2=%q www=%q jumped=%q", modeOf(site2), modeOf(other), modeOf(jumped))
+	}
+	// Setting through any site applies to all of them; the verified key is shared.
+	if code, out := sessionCall(t, srv.handleSetSSHKeyMode, u, "PUT", "/", id(site2), map[string]any{"mode": "key_only"}); code != 200 {
+		t.Fatalf("key_only via sibling: %d %v", code, out)
+	}
+	if modeOf(tn) != ssh.KeyModeOnly || modeOf(add("site-3", tn.Hostname, "root", 22, 0)) != ssh.KeyModeOnly {
+		t.Fatal("account mode not shared / not inherited by a new site")
+	}
+	if code, _ := sessionCall(t, srv.handleSetSSHKeyMode, u, "PUT", "/", id(other), map[string]any{"mode": "key_only"}); code != 409 {
+		t.Fatalf("another account must not count as verified: %d", code)
+	}
+	// Moving a site to another machine must not carry the state along.
+	code, _ := sessionCall(t, srv.handleUpdateHost, u, "PUT", "/", id(site2), map[string]any{
+		"name": "site-2", "hostname": client.Hostname, "port": 22, "username": "root", "auth_type": "password"})
+	if code != 200 || modeOf(site2) != "" || modeOf(client) != "" || modeOf(tn) != ssh.KeyModeOnly {
+		t.Fatalf("after move: code=%d site2=%q client=%q tn=%q", code, modeOf(site2), modeOf(client), modeOf(tn))
+	}
+	// Back to password clears every site.
+	if code, _ := sessionCall(t, srv.handleSetSSHKeyMode, u, "PUT", "/", id(tn), map[string]any{"mode": ""}); code != 200 || find("root", "").KeyMode != "" {
+		t.Fatalf("clear: %d", code)
 	}
 }

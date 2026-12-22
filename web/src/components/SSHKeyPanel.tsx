@@ -41,6 +41,11 @@ function methodLabel(row: SSHKeyHostRow): string {
   return a.last_method === 'keyboard-interactive' ? '密碼（互動式）' : '密碼';
 }
 
+// 以主機（IP）為單位；登入帳號不是 root 或 port 不是 22 時一併標示，避免混淆。
+function hostLabel(h: SSHKeyHostRow): string {
+  return `${h.username === 'root' ? '' : `${h.username}@`}${h.address}${h.port === 22 ? '' : `:${h.port}`}`;
+}
+
 type Pending = { kind: 'install' | 'remove-old'; host: SSHKeyHostRow } | null;
 
 export function SSHKeyPanel() {
@@ -98,7 +103,7 @@ export function SSHKeyPanel() {
   const standbyMissing = standby ? keyHosts.filter((h) => !h.standby_key_verified) : [];
   const q = filter.trim().toLowerCase();
   const shownHosts = q
-    ? hosts.filter((h) => `${h.name} ${h.group} ${h.address} ${h.username}`.toLowerCase().includes(q))
+    ? hosts.filter((h) => `${h.account} ${h.sites.map((x) => `${x.name} ${x.group}`).join(' ')}`.toLowerCase().includes(q))
     : hosts;
 
   const copy = async (k: ManagedSSHKey) => {
@@ -122,7 +127,7 @@ export function SSHKeyPanel() {
           const diag = r.sshd?.length ? `（主機 sshd：${r.sshd.join('；')}）` : '';
           throw new Error((r.error || '安裝失敗') + diag);
         }
-        return `「${host.name}」：新增 ${r.added} 把公鑰、已存在 ${r.already_present} 把，金鑰登入驗證成功${
+        return `「${hostLabel(host)}」：新增 ${r.added} 把公鑰、已存在 ${r.already_present} 把，金鑰登入驗證成功${
           r.key_mode_set ? '，登入方式已設為「金鑰優先，失敗退回密碼」' : ''
         }。`;
       });
@@ -130,7 +135,7 @@ export function SSHKeyPanel() {
       await run(`remove-${host.id}`, async () => {
         const r = await api.removeOldHostSSHKeys(host.id);
         if (!r.ok) throw new Error(r.error || '移除失敗');
-        return `「${host.name}」：已從 authorized_keys 移除 ${r.removed_lines} 行舊 WebTerm 金鑰（原檔已備份在主機上）。`;
+        return `「${hostLabel(host)}」：已從 authorized_keys 移除 ${r.removed_lines} 行舊 WebTerm 金鑰（原檔已備份在主機上）。`;
       });
     }
   };
@@ -251,7 +256,7 @@ export function SSHKeyPanel() {
           ))}
         {standby && standbyMissing.length > 0 && (
           <div className="hint-text" style={{ fontSize: 12 }}>
-            輪替中：還有 {standbyMissing.length} 台使用金鑰的主機未安裝新金鑰（{standbyMissing.slice(0, 6).map((h) => h.name).join('、')}
+            輪替中：還有 {standbyMissing.length} 台使用金鑰的主機未安裝新金鑰（{standbyMissing.slice(0, 6).map(hostLabel).join('、')}
             {standbyMissing.length > 6 ? '…' : ''}）。在下表按「安裝公鑰」會一併安裝新舊兩把。
           </div>
         )}
@@ -260,11 +265,11 @@ export function SSHKeyPanel() {
       {pending && (
         <div role="alertdialog" aria-modal="false" aria-labelledby="sk-confirm-title" aria-describedby="sk-confirm-desc" style={{ ...box, borderColor: 'var(--warning, #d97706)' }}>
           <div id="sk-confirm-title" style={{ fontWeight: 600, fontSize: 13 }}>
-            {pending.kind === 'install' ? `確認安裝公鑰到「${pending.host.name}」？` : `確認從「${pending.host.name}」移除舊金鑰？`}
+            {pending.kind === 'install' ? `確認安裝公鑰到「${hostLabel(pending.host)}」？` : `確認從「${hostLabel(pending.host)}」移除舊金鑰？`}
           </div>
           <p id="sk-confirm-desc" className="hint-text" style={{ fontSize: 12, margin: '6px 0 10px' }}>
             {pending.kind === 'install'
-              ? `會用目前儲存的登入資訊連到 ${pending.host.username}@${pending.host.address}:${pending.host.port}，只在 ~/.ssh/authorized_keys 末端加入 WebTerm 公鑰（已存在就略過，不修改或刪除其他行），接著用金鑰實際登入驗證。`
+              ? `會用目前儲存的登入資訊連到 ${pending.host.username}@${pending.host.address}:${pending.host.port}，只在 ~/.ssh/authorized_keys 末端加入 WebTerm 公鑰（已存在就略過，不修改或刪除其他行），接著用金鑰實際登入驗證。${pending.host.sites.length > 1 ? `這台主機的 ${pending.host.sites.length} 個站台會一起套用。` : ''}`
               : `會先確認使用中的金鑰可以登入，備份 authorized_keys 後只刪除舊 WebTerm 金鑰那幾行；若使用中的金鑰不在檔案裡會拒絕執行。`}
           </p>
           <div style={{ display: 'flex', gap: 8 }}>
@@ -286,11 +291,14 @@ export function SSHKeyPanel() {
           </span>
           <span style={{ flex: 1 }} />
           <div className="field" style={{ margin: 0, width: 180 }}>
-            <input type="search" placeholder="篩選主機" aria-label="篩選主機" value={filter} onChange={(e) => setFilter(e.target.value)} />
+            <input type="search" placeholder="篩選 IP 或站台" aria-label="篩選主機 IP 或站台名稱" value={filter} onChange={(e) => setFilter(e.target.value)} />
           </div>
           <button type="button" className="btn-icon" aria-label="重新整理" onClick={() => void load()}>
             <RefreshCw size={14} aria-hidden="true" />
           </button>
+        </div>
+        <div className="hint-text" style={{ fontSize: 12 }}>
+          每台主機只需設定一次：同一個 IP 底下的所有站台共用設定，之後新增的站台也會自動套用。
         </div>
         <div style={{ overflowX: 'auto' }}>
           <table className="import-table">
@@ -298,34 +306,43 @@ export function SSHKeyPanel() {
             <thead>
               <tr>
                 <th scope="col">主機</th>
-                <th scope="col">登入方式</th>
-                <th scope="col">金鑰驗證</th>
-                <th scope="col">最近登入</th>
-                <th scope="col">退回密碼</th>
-                <th scope="col">操作</th>
+                <th scope="col" style={{ whiteSpace: 'nowrap' }}>登入方式</th>
+                <th scope="col" style={{ whiteSpace: 'nowrap' }}>金鑰驗證</th>
+                <th scope="col" style={{ whiteSpace: 'nowrap' }}>最近登入</th>
+                <th scope="col" style={{ whiteSpace: 'nowrap' }}>操作</th>
               </tr>
             </thead>
             <tbody>
               {shownHosts.map((h) => {
                 const hasOld = oldKeys.some((k) => h.installs.some((i) => i.key_id === k.id && !i.removed_at));
                 return (
-                  <tr key={h.id}>
-                    <th scope="row" style={{ fontWeight: 500 }}>
-                      {h.name}
-                      <div className="hint-text" style={{ fontSize: 11 }}>
-                        {h.username}@{h.address}:{h.port}
-                      </div>
+                  <tr key={h.account}>
+                    <th scope="row" style={{ fontWeight: 500, minWidth: 130 }}>
+                      {hostLabel(h)}
+                      {h.via && <div className="hint-text" style={{ fontSize: 11 }}>經由跳板機 {h.via}</div>}
+                      {h.sites.length === 1 ? (
+                        <div className="hint-text" style={{ fontSize: 11 }}>{h.sites[0].name}</div>
+                      ) : (
+                        <details className="hint-text" style={{ fontSize: 11 }}>
+                          <summary style={{ cursor: 'pointer' }}>{h.sites.length} 個站台共用</summary>
+                          <ul style={{ margin: '4px 0 0', paddingLeft: 16 }}>
+                            {h.sites.map((x) => (
+                              <li key={x.id}>{x.name}</li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
                     </th>
                     <td className="field" style={{ display: 'table-cell', minWidth: 190 }}>
                       <select
-                        aria-label={`「${h.name}」登入方式`}
+                        aria-label={`「${hostLabel(h)}」登入方式`}
                         value={h.key_mode}
                         disabled={!!busy || !active}
                         onChange={(e) => {
                           const mode = e.target.value as KeyMode;
                           void run(`mode-${h.id}`, async () => {
                             await api.setHostKeyMode(h.id, mode);
-                            return `「${h.name}」登入方式改為「${MODE_LABEL[mode]}」。`;
+                            return `「${hostLabel(h)}」登入方式改為「${MODE_LABEL[mode]}」。`;
                           });
                         }}
                       >
@@ -337,36 +354,32 @@ export function SSHKeyPanel() {
                         ))}
                       </select>
                     </td>
-                    <td style={{ fontSize: 12 }}>
+                    <td style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
                       {!active ? '—' : h.active_key_verified ? '✓ 使用中金鑰' : '未安裝'}
                       {standby && <div>{h.standby_key_verified ? '✓ 新金鑰' : '新金鑰未安裝'}</div>}
                     </td>
-                    <td style={{ fontSize: 12 }}>
+                    <td style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
                       {methodLabel(h)}
                       <div className="hint-text" style={{ fontSize: 11 }}>{fmt(h.auth?.last_at)}</div>
+                      <div
+                        style={{ fontSize: 11, color: h.auth?.fallback_count ? 'var(--warning, #b45309)' : 'var(--text-secondary)' }}
+                        title={h.auth?.last_fallback_at ? `最近一次退回：${fmt(h.auth.last_fallback_at)}` : undefined}
+                      >
+                        退回密碼 {h.auth?.fallback_count ?? 0} 次
+                      </div>
                       {h.auth?.last_error && (
-                        <div style={{ color: 'var(--danger)', fontSize: 11 }} title={h.auth.last_error}>
+                        <div style={{ color: 'var(--danger)', fontSize: 11, whiteSpace: 'normal' }} title={h.auth.last_error}>
                           {h.auth.last_error.slice(0, 60)}
                         </div>
                       )}
                     </td>
-                    <td style={{ fontSize: 12 }}>
-                      {h.auth?.fallback_count ? (
-                        <span style={{ color: 'var(--warning, #b45309)' }}>
-                          {h.auth.fallback_count} 次
-                          <div className="hint-text" style={{ fontSize: 11 }}>最近 {fmt(h.auth.last_fallback_at)}</div>
-                        </span>
-                      ) : (
-                        '0'
-                      )}
-                    </td>
                     <td>
-                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', gap: 4, flexDirection: 'column', alignItems: 'flex-start', whiteSpace: 'nowrap' }}>
                         <button
                           type="button"
                           className="btn btn-secondary btn-sm"
                           disabled={!!busy || !active}
-                          aria-label={`安裝公鑰到「${h.name}」`}
+                          aria-label={`安裝公鑰到「${hostLabel(h)}」`}
                           onClick={() => setPending({ kind: 'install', host: h })}
                         >
                           {busy === `install-${h.id}` ? '安裝中…' : '安裝公鑰'}
@@ -375,11 +388,11 @@ export function SSHKeyPanel() {
                           type="button"
                           className="btn btn-secondary btn-sm"
                           disabled={!!busy || !active}
-                          aria-label={`測試「${h.name}」金鑰登入`}
+                          aria-label={`測試「${hostLabel(h)}」金鑰登入`}
                           onClick={() =>
                             void run(`test-${h.id}`, async () => {
                               const r = await api.testHostSSHKey(h.id);
-                              return `「${h.name}」金鑰登入測試：` + r.keys.map((k) => `${STATUS_LABEL[k.status as ManagedSSHKey['status']] ?? k.status} ${k.ok ? '成功' : '失敗（' + k.error + '）'}`).join('；');
+                              return `「${hostLabel(h)}」金鑰登入測試：` + r.keys.map((k) => `${STATUS_LABEL[k.status as ManagedSSHKey['status']] ?? k.status} ${k.ok ? '成功' : '失敗（' + k.error + '）'}`).join('；');
                             })
                           }
                         >
@@ -390,7 +403,7 @@ export function SSHKeyPanel() {
                             type="button"
                             className="btn btn-secondary btn-sm"
                             disabled={!!busy}
-                            aria-label={`從「${h.name}」移除舊金鑰`}
+                            aria-label={`從「${hostLabel(h)}」移除舊金鑰`}
                             onClick={() => setPending({ kind: 'remove-old', host: h })}
                           >
                             移除舊金鑰

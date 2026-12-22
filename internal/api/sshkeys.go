@@ -115,11 +115,13 @@ func (s *Server) managedSigners(userID int64) ([]gossh.Signer, []store.SSHKey) {
 
 // applyManagedKey configures key login + auth recording on params for a stored host.
 func (s *Server) applyManagedKey(userID int64, host *store.Host, p *ssh.ConnectParams) {
-	if host.KeyMode == ssh.KeyModePreferred || host.KeyMode == ssh.KeyModeOnly {
-		p.KeyMode = host.KeyMode
+	// The mode belongs to the login account (user@host:port), shared by all its entries.
+	mode := s.accountOf(userID, host).mode()
+	if mode == ssh.KeyModePreferred || mode == ssh.KeyModeOnly {
+		p.KeyMode = mode
 		p.ManagedSigners, _ = s.managedSigners(userID)
 	}
-	hostID, hostName, mode := host.ID, host.Name, host.KeyMode
+	hostID, hostName := host.ID, host.Name
 	p.OnAuth = func(o ssh.AuthOutcome) { s.recordAuth(userID, hostID, hostName, mode, o) }
 }
 
@@ -242,14 +244,22 @@ func describeAuth(o ssh.AuthOutcome) string {
 
 // ---------- HTTP (browser session only) ----------
 
+type sshKeySite struct {
+	ID    int64  `json:"id"`
+	Name  string `json:"name"`
+	Group string `json:"group"`
+}
+
+// sshKeyHostView is one login account (user@host:port); ID is the entry whose
+// stored login is used, Sites are all entries that share the account.
 type sshKeyHostView struct {
 	ID        int64                  `json:"id"`
-	PublicID  string                 `json:"public_id"`
-	Name      string                 `json:"name"`
-	Group     string                 `json:"group"`
+	Account   string                 `json:"account"`
 	Address   string                 `json:"address"`
 	Port      int                    `json:"port"`
 	Username  string                 `json:"username"`
+	Via       string                 `json:"via"` // jump host address, "" when direct
+	Sites     []sshKeySite           `json:"sites"`
 	KeyMode   string                 `json:"key_mode"`
 	Installs  []store.HostKeyInstall `json:"installs"`
 	Auth      *store.HostAuthStatus  `json:"auth"`
@@ -277,30 +287,23 @@ func (s *Server) handleListSSHKeys(w http.ResponseWriter, r *http.Request) {
 			standbyID = k.ID
 		}
 	}
-	byHost := map[int64][]store.HostKeyInstall{}
-	for _, i := range installs {
-		byHost[i.HostID] = append(byHost[i.HostID], i)
+	byHost := installsByHost(installs)
+	hostByID := map[int64]*store.Host{}
+	for i := range hosts {
+		hostByID[hosts[i].ID] = &hosts[i]
 	}
-	out := make([]sshKeyHostView, 0, len(hosts))
-	for _, h := range hosts {
-		v := sshKeyHostView{ID: h.ID, PublicID: h.PublicID, Name: h.Name, Group: h.GroupName, Address: h.Hostname, Port: h.Port,
-			Username: h.Username, KeyMode: h.KeyMode, Installs: byHost[h.ID]}
-		if v.Installs == nil {
-			v.Installs = []store.HostKeyInstall{}
+	accounts := groupSSHAccounts(hosts)
+	out := make([]sshKeyHostView, 0, len(accounts))
+	for _, a := range accounts {
+		h := a.representative(status)
+		v := sshKeyHostView{ID: h.ID, Account: a.Key, Address: h.Hostname, Port: h.Port, Username: h.Username,
+			KeyMode: a.mode(), Installs: a.installs(byHost), Auth: a.auth(status), Sites: []sshKeySite{},
+			ActiveOK: a.verified(activeID, byHost), StandbyOK: a.verified(standbyID, byHost)}
+		if j := hostByID[h.JumpHostID]; j != nil {
+			v.Via = j.Hostname
 		}
-		for _, i := range v.Installs {
-			if i.VerifiedAt != nil && i.RemovedAt == nil {
-				if i.KeyID == activeID {
-					v.ActiveOK = true
-				}
-				if i.KeyID == standbyID {
-					v.StandbyOK = true
-				}
-			}
-		}
-		if st, ok := status[h.ID]; ok {
-			stc := st
-			v.Auth = &stc
+		for _, x := range a.Hosts {
+			v.Sites = append(v.Sites, sshKeySite{ID: x.ID, Name: x.Name, Group: x.GroupName})
 		}
 		out = append(out, v)
 	}
@@ -376,16 +379,11 @@ func (s *Server) handlePromoteSSHKey(w http.ResponseWriter, r *http.Request) {
 	// Guard: every host using key login must already accept the new key.
 	hosts, _ := s.store.ListHosts(u.ID)
 	installs, _ := s.store.ListHostKeyInstalls(u.ID)
-	verified := map[int64]bool{}
-	for _, i := range installs {
-		if i.KeyID == id && i.VerifiedAt != nil && i.RemovedAt == nil {
-			verified[i.HostID] = true
-		}
-	}
+	byHost := installsByHost(installs)
 	missing := []string{}
-	for _, h := range hosts {
-		if h.KeyMode != "" && !verified[h.ID] {
-			missing = append(missing, h.Name)
+	for _, a := range groupSSHAccounts(hosts) {
+		if a.mode() != "" && !a.verified(id, byHost) {
+			missing = append(missing, sshAccountLabel(a.Hosts[0]))
 		}
 	}
 	if len(missing) > 0 && !body.Force {
@@ -481,27 +479,32 @@ func (s *Server) handleInstallSSHKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
+	acct := s.accountOf(u.ID, h) // every entry of this login account shares the result
+	label := sshAccountLabel(h)
 	results := []map[string]any{}
 	allOK := true
 	for _, k := range toInstall {
-		_ = s.store.UpsertHostKeyInstall(h.ID, k.ID, now, nil)
 		ok, msg := s.testKey(u.ID, h, k)
-		if ok {
-			_ = s.store.MarkHostKeyVerified(h.ID, k.ID, time.Now())
-		} else {
+		for _, x := range acct.Hosts {
+			_ = s.store.UpsertHostKeyInstall(x.ID, k.ID, now, nil)
+			if ok {
+				_ = s.store.MarkHostKeyVerified(x.ID, k.ID, time.Now())
+			}
+		}
+		if !ok {
 			allOK = false
 		}
 		results = append(results, map[string]any{"key_id": k.ID, "status": k.Status, "fingerprint": k.Fingerprint, "verified": ok, "error": msg})
 	}
 	modeChanged := false
-	if allOK && h.KeyMode == "" {
-		if err := s.store.SetHostKeyMode(u.ID, h.ID, ssh.KeyModePreferred); err == nil {
+	if allOK && acct.mode() == "" {
+		if err := s.setAccountMode(u.ID, acct, ssh.KeyModePreferred); err == nil {
 			modeChanged = true
 		}
 	}
-	s.store.AddHostAuthEvent(store.HostAuthEvent{HostID: h.ID, HostName: h.Name, Event: "key_installed",
+	s.store.AddHostAuthEvent(store.HostAuthEvent{HostID: h.ID, HostName: label, Event: "key_installed",
 		Detail: fmt.Sprintf("added=%d present=%d verified=%v", len(p.Extra["added"]), len(p.Extra["present"]), allOK), CreatedAt: now}, u.ID)
-	s.auditSession(r, u, fmt.Sprintf("ssh key install host=%s added=%d verified=%v mode_changed=%v", h.Name, len(p.Extra["added"]), allOK, modeChanged))
+	s.auditSession(r, u, fmt.Sprintf("ssh key install account=%s entries=%d added=%d verified=%v mode_changed=%v", label, len(acct.Hosts), len(p.Extra["added"]), allOK, modeChanged))
 	resp := map[string]any{
 		"ok": allOK, "added": len(p.Extra["added"]), "already_present": len(p.Extra["present"]), "keys": results,
 		"authorized_keys_file": firstOr(p.Extra["file"], ""), "sshd": p.Extra["sshd"], "key_mode_set": modeChanged,
@@ -525,11 +528,14 @@ func (s *Server) handleTestSSHKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	keys, _ := s.usableKeys(u.ID)
+	acct := s.accountOf(u.ID, h)
 	results := []map[string]any{}
 	for _, k := range keys {
 		ok, msg := s.testKey(u.ID, h, k)
 		if ok {
-			_ = s.store.MarkHostKeyVerified(h.ID, k.ID, time.Now())
+			for _, x := range acct.Hosts {
+				_ = s.store.MarkHostKeyVerified(x.ID, k.ID, time.Now())
+			}
 		}
 		results = append(results, map[string]any{"key_id": k.ID, "status": k.Status, "fingerprint": k.Fingerprint, "ok": ok, "error": msg})
 	}
@@ -548,6 +554,8 @@ func (s *Server) handleSetSSHKeyMode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "請求格式錯誤")
 		return
 	}
+	acct := s.accountOf(u.ID, h)
+	prevMode := acct.mode()
 	switch body.Mode {
 	case "", ssh.KeyModePreferred:
 	case ssh.KeyModeOnly:
@@ -560,13 +568,7 @@ func (s *Server) handleSetSSHKeyMode(w http.ResponseWriter, r *http.Request) {
 				activeID = k.ID
 			}
 		}
-		verified := false
-		for _, i := range installs {
-			if i.HostID == h.ID && i.KeyID == activeID && i.VerifiedAt != nil && i.RemovedAt == nil {
-				verified = true
-			}
-		}
-		if !verified {
+		if !acct.verified(activeID, installsByHost(installs)) {
 			writeError(w, http.StatusConflict, "使用中的金鑰尚未在此主機驗證成功，不能切成「只用金鑰」（請先安裝公鑰或測試金鑰登入）")
 			return
 		}
@@ -574,14 +576,14 @@ func (s *Server) handleSetSSHKeyMode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "mode 只接受 \"\"（密碼）、key_preferred、key_only")
 		return
 	}
-	if err := s.store.SetHostKeyMode(u.ID, h.ID, body.Mode); err != nil {
+	if err := s.setAccountMode(u.ID, acct, body.Mode); err != nil {
 		writeError(w, http.StatusInternalServerError, "更新登入方式失敗")
 		return
 	}
-	s.sftp.Invalidate(u.ID, h.ID)
-	s.store.AddHostAuthEvent(store.HostAuthEvent{HostID: h.ID, HostName: h.Name, Event: "mode_changed",
-		Detail: fmt.Sprintf("%q → %q", h.KeyMode, body.Mode), CreatedAt: time.Now()}, u.ID)
-	s.auditSession(r, u, fmt.Sprintf("ssh key mode host=%s %q→%q", h.Name, h.KeyMode, body.Mode))
+	label := sshAccountLabel(h)
+	s.store.AddHostAuthEvent(store.HostAuthEvent{HostID: h.ID, HostName: label, Event: "mode_changed",
+		Detail: fmt.Sprintf("%q → %q", prevMode, body.Mode), CreatedAt: time.Now()}, u.ID)
+	s.auditSession(r, u, fmt.Sprintf("ssh key mode account=%s entries=%d %q→%q", label, len(acct.Hosts), prevMode, body.Mode))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "key_mode": body.Mode})
 }
 
@@ -637,12 +639,15 @@ func (s *Server) handleRemoveOldSSHKeys(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	now := time.Now()
-	for _, k := range old {
-		_ = s.store.MarkHostKeyRemoved(h.ID, k.ID, now)
+	for _, x := range s.accountOf(u.ID, h).Hosts {
+		for _, k := range old {
+			_ = s.store.MarkHostKeyRemoved(x.ID, k.ID, now)
+		}
 	}
+	label := sshAccountLabel(h)
 	removed := firstOr(p.Extra["removed"], "0")
-	s.store.AddHostAuthEvent(store.HostAuthEvent{HostID: h.ID, HostName: h.Name, Event: "key_removed",
+	s.store.AddHostAuthEvent(store.HostAuthEvent{HostID: h.ID, HostName: label, Event: "key_removed",
 		Detail: "移除舊 WebTerm 金鑰 " + removed + " 行（已備份 authorized_keys）", CreatedAt: now}, u.ID)
-	s.auditSession(r, u, fmt.Sprintf("ssh key remove-old host=%s removed=%s", h.Name, removed))
+	s.auditSession(r, u, fmt.Sprintf("ssh key remove-old account=%s removed=%s", label, removed))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removed_lines": removed})
 }
