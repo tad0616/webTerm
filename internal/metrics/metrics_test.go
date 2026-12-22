@@ -856,3 +856,17 @@ func TestDiskSettingsMigrationOnInit(t *testing.T) {
 		t.Fatalf("stale 80%%-threshold event should be resolved on start: %+v", f)
 	}
 }
+
+// Read-only snapshot mounts are always 100% full: they are not collected (no false disk alerts).
+func TestParseDFSkipsSnapshotMounts(t *testing.T) {
+	disks := parseDF([]string{
+		"Filesystem Type 1024-blocks Used Available Capacity Mounted on",
+		"/dev/sda1 ext4 1000 500 500 50% /",
+		"nas:/vol nfs4 1000 900 100 90% /data",
+		"nas:/vol/.snapshot nfs4 1000 1000 0 100% /data/.snapshot",
+		"/dev/sdb btrfs 1000 1000 0 100% /.snapshots",
+	})
+	if len(disks) != 2 || disks[0].Mount != "/" || disks[1].Mount != "/data" {
+		t.Fatalf("snapshot mounts must be skipped: %+v", disks)
+	}
+}

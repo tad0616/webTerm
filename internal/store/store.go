@@ -393,6 +393,9 @@ CREATE INDEX IF NOT EXISTS idx_api_audit_logs_user ON api_audit_logs(user_id, cr
 	if err := s.migrateSSHKeys(); err != nil {
 		return fmt.Errorf("migrate ssh keys: %w", err)
 	}
+	if err := s.migrateDashboard(); err != nil {
+		return fmt.Errorf("migrate dashboard: %w", err)
+	}
 	return nil
 }
 

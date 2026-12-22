@@ -182,6 +182,18 @@ var excludedFSTypes = map[string]bool{
 	"iso9660": true, "udf": true, "none": true, "aufs": true, "shm": true,
 }
 
+// IsSnapshotMount reports read-only snapshot mounts (NFS/NetApp `.snapshot`,
+// snapper `.snapshots`, ZFS `.zfs/snapshot`). They always look 100% full and
+// would only produce false disk alerts, so they are not collected or shown.
+func IsSnapshotMount(mount string) bool {
+	for _, seg := range strings.Split(mount, "/") {
+		if seg == ".snapshot" || seg == ".snapshots" {
+			return true
+		}
+	}
+	return strings.Contains(mount, "/.zfs/snapshot")
+}
+
 func parseDF(lines []string) []Disk {
 	disks := make([]Disk, 0, 4)
 	seen := map[string]bool{}
@@ -204,7 +216,7 @@ func parseDF(lines []string) []Disk {
 			continue
 		}
 		mount := strings.Join(f[6:], " ")
-		if seen[mount] || strings.HasPrefix(mount, "/snap/") {
+		if seen[mount] || strings.HasPrefix(mount, "/snap/") || IsSnapshotMount(mount) {
 			continue
 		}
 		seen[mount] = true

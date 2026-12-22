@@ -62,6 +62,7 @@ func main() {
 	mux := http.NewServeMux()
 	apiServer.RegisterRoutes(mux)
 	staticHandler := web.Handler()
+	registerDashboardPage(mux, cfg.DashboardEnabled, authMgr)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if apiServer.TryServeFallbackProxy(w, r) {
 			return
@@ -91,6 +92,45 @@ func main() {
 	defer cancel()
 	_ = srv.Shutdown(ctx)
 	metricsCollector.Stop()
+}
+
+// registerDashboardPage serves the optional mobile dashboard. Disabled (the
+// default): /dashboard and its files return 404, as if the feature did not
+// exist. Enabled: a session is required; without one the browser is sent to
+// the login page and returns here after signing in.
+func registerDashboardPage(mux *http.ServeMux, enabled bool, authMgr *auth.Manager) {
+	notFound := func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }
+	mux.HandleFunc("/dashboard.html", notFound) // only reachable through /dashboard
+	if !enabled {
+		mux.HandleFunc("/dashboard", notFound)
+		mux.HandleFunc("/dashboard/", notFound)
+		mux.HandleFunc("/dashboard.webmanifest", notFound)
+		mux.HandleFunc("/api/dashboard/", notFound)
+		mux.HandleFunc("/dashboard-icon-192.png", notFound)
+		mux.HandleFunc("/dashboard-icon-512.png", notFound)
+		mux.HandleFunc("/dashboard-icon-180.png", notFound)
+		return
+	}
+	page := func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if authMgr.AuthenticateRequest(r) == nil {
+			http.Redirect(w, r, "/?next=/dashboard", http.StatusFound)
+			return
+		}
+		b, err := web.ReadFile("dashboard.html")
+		if err != nil {
+			http.Error(w, "dashboard not built (run npm run build in web/)", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(b)
+	}
+	mux.HandleFunc("/dashboard", page)
+	mux.HandleFunc("/dashboard/", page)
 }
 
 func securityHeaders(next http.Handler) http.Handler {

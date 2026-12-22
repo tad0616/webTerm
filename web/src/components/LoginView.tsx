@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Terminal, ShieldCheck, LogIn, ArrowLeft, KeyRound } from 'lucide-react';
 import { api } from '../api';
 import type { User } from '../types';
@@ -16,10 +16,70 @@ export function LoginView({ initialized, onSuccess }: LoginViewProps) {
   const [totpCode, setTotpCode] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const totpRef = useRef<HTMLInputElement>(null);
+  const submittingRef = useRef(false);
+
+  // 進入兩階段驗證畫面（或驗證失敗回來）時，把游標放在驗證碼輸入框。
+  const focusTotp = () => {
+    window.requestAnimationFrame(() => {
+      const el = totpRef.current;
+      if (el) {
+        el.focus();
+        el.select();
+      }
+    });
+  };
+  useEffect(() => {
+    if (needTotp) focusTotp();
+  }, [needTotp]);
+
+  const verifyTotp = async (code: string) => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    setError('');
+    try {
+      const res = await api.login(username, password, code);
+      if (res.user) {
+        onSuccess(res.user);
+        return;
+      }
+      setError('驗證失敗，請重新輸入');
+      setTotpCode('');
+      focusTotp();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '驗證失敗，請重新輸入');
+      setTotpCode('');
+      focusTotp();
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  const handleTotpChange = (raw: string) => {
+    const digits = raw.replace(/\D/g, '').slice(0, 6);
+    setTotpCode(digits);
+    // 輸入（或貼上）滿 6 位數就自動送出檢查。
+    if (digits.length === 6 && !submittingRef.current) {
+      void verifyTotp(digits);
+    }
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError('');
+
+    if (needTotp) {
+      const digits = totpCode.replace(/\D/g, '');
+      if (digits.length !== 6) {
+        setError('請輸入 6 位數驗證碼');
+        focusTotp();
+        return;
+      }
+      await verifyTotp(digits);
+      return;
+    }
 
     if (!initialized && password !== confirmPassword) {
       setError('兩次輸入的密碼不一致');
@@ -70,7 +130,11 @@ export function LoginView({ initialized, onSuccess }: LoginViewProps) {
         </p>
 
         <form className="auth-form" onSubmit={handleSubmit}>
-          {error && <div className="alert-error">{error}</div>}
+          {error && (
+            <div className="alert-error" role="alert">
+              {error}
+            </div>
+          )}
 
           {needTotp ? (
             <>
@@ -80,14 +144,18 @@ export function LoginView({ initialized, onSuccess }: LoginViewProps) {
                   id="auth-totp"
                   type="text"
                   inputMode="numeric"
-                  pattern="[0-9 ]*"
+                  pattern="[0-9]*"
                   autoComplete="one-time-code"
-                  maxLength={7}
+                  maxLength={6}
                   placeholder="123456"
                   required
                   autoFocus
+                  ref={totpRef}
+                  aria-describedby="auth-totp-hint"
+                  aria-invalid={error ? true : undefined}
+                  readOnly={submitting}
                   value={totpCode}
-                  onChange={(e) => setTotpCode(e.target.value)}
+                  onChange={(e) => handleTotpChange(e.target.value)}
                   style={{
                     fontSize: 22,
                     letterSpacing: '0.25em',
@@ -95,6 +163,9 @@ export function LoginView({ initialized, onSuccess }: LoginViewProps) {
                     fontFamily: 'var(--font-mono)',
                   }}
                 />
+                <div id="auth-totp-hint" className="hint-text" style={{ fontSize: 12 }}>
+                  輸入滿 6 位數會自動送出驗證。
+                </div>
               </div>
 
               <button type="submit" className="btn btn-primary" disabled={submitting}>

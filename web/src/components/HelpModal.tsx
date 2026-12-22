@@ -1,19 +1,24 @@
 import { useEffect, useId, useMemo, useRef } from 'react';
-import { BookOpen, Download, X } from 'lucide-react';
+import { BookOpen, Download, Info, X } from 'lucide-react';
 import installMd from '../docs/INSTALL.md?raw';
 import guideMd from '../docs/USER-GUIDE.md?raw';
 import { renderMarkdown } from '../markdown';
+import type { UpdateStatus } from '../types';
+import { AboutUpdatePanel } from './AboutUpdatePanel';
 
-export type HelpTab = 'guide' | 'install';
+export type HelpTab = 'guide' | 'install' | 'about';
 
 interface HelpModalProps {
   open: boolean;
   tab: HelpTab;
   onChangeTab: (tab: HelpTab) => void;
   onClose: () => void;
+  updateStatus: UpdateStatus | null;
+  onUpdateStatus: (s: UpdateStatus) => void;
 }
 
-export function HelpModal({ open, tab, onChangeTab, onClose }: HelpModalProps) {
+export function HelpModal({ open, tab, onChangeTab, onClose, updateStatus, onUpdateStatus }: HelpModalProps) {
+  const hasUpdate = updateStatus?.status === 'update_available';
   const dialogRef = useRef<HTMLDialogElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
@@ -79,10 +84,23 @@ export function HelpModal({ open, tab, onChangeTab, onClose }: HelpModalProps) {
           <Download size={15} />
           安裝說明
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'about'}
+          className={`pref-tab-btn${tab === 'about' ? ' active' : ''}`}
+          onClick={() => onChangeTab('about')}
+        >
+          <Info size={15} />
+          關於與更新
+          {hasUpdate && <span className="update-dot" aria-label="有新版本" role="img" />}
+        </button>
       </div>
 
       <div ref={bodyRef} className="dialog-body help-body" role="tabpanel">
-        {tab === 'guide' ? guideNodes : installNodes}
+        {tab === 'guide' ? guideNodes : tab === 'install' ? installNodes : (
+          <AboutUpdatePanel status={updateStatus} onStatus={onUpdateStatus} />
+        )}
       </div>
 
       <div className="dialog-footer">

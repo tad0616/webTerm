@@ -9,6 +9,7 @@ import type {
   ManagedSSHKey,
   SSHKeyHostRow,
   SSHKeyInstallResult,
+  UpdateStatus,
   ActionJob,
   AuthStatus,
   FileZillaImportResult,
@@ -415,6 +416,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ confirm: true }),
     }),
+  getUpdateStatus: () => request<UpdateStatus>('/api/system/update'),
+  checkUpdateNow: () => request<UpdateStatus>('/api/system/update/check', { method: 'POST', body: '{}' }),
   getPreferences: () =>
     request<{ preferences: Record<string, unknown> | null }>('/api/preferences'),
   savePreferences: (preferences: Record<string, unknown>) =>

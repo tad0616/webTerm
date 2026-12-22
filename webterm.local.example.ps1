@@ -7,3 +7,6 @@ $WebTermTunnelHost = "root@webterm.example.com"
 
 # 對外網址（工作匣選單「開啟線上網址」）
 $WebTermPublicUrl = "https://webterm.example.com"
+
+# 選用：啟用手機主機儀表板（/dashboard），詳見 README「手機主機儀表板（選用）」
+# $env:WEBTERM_DASHBOARD = "true"

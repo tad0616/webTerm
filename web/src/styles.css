@@ -123,7 +123,7 @@ dialog.wt-dialog::backdrop {
   gap: 10px;
   padding: 14px 20px;
   border-top: 1px solid var(--border-subtle);
-  background: rgba(13, 17, 23, 0.35);
+  background: var(--bg-app);
 }
 
 /* Buttons & Inputs */
@@ -1113,8 +1113,10 @@ dialog.wt-dialog::backdrop {
   font-size: 12px;
   padding: 1px 5px;
   border-radius: 4px;
-  background: rgba(13, 17, 23, 0.7);
-  color: var(--accent-hover);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
 }
 
 .import-dropzone {
@@ -1124,7 +1126,7 @@ dialog.wt-dialog::backdrop {
   padding: 18px;
   border: 1px dashed var(--border-strong);
   border-radius: var(--radius-md);
-  background: rgba(13, 17, 23, 0.45);
+  background: var(--bg-elevated);
 }
 
 .import-summary {
@@ -1711,7 +1713,7 @@ dialog.wt-dialog.site-manager-dialog {
   gap: 4px;
   padding: 8px 18px 0;
   border-bottom: 1px solid var(--border-subtle);
-  background: rgba(13, 17, 23, 0.25);
+  background: var(--bg-app);
 }
 
 .sm-tab-btn {
@@ -2395,7 +2397,7 @@ dialog.wt-dialog.sync-modal-dialog {
   inset: 8px;
   z-index: 10;
   border-radius: var(--radius-md);
-  background: rgba(13, 17, 23, 0.88);
+  background: color-mix(in srgb, var(--bg-panel) 92%, transparent);
   border: 2px dashed var(--accent);
   color: var(--accent-hover);
   display: flex;
@@ -3314,4 +3316,135 @@ dialog.wt-dialog.help-dialog {
     width: calc(100vw - 12px);
     height: calc(100dvh - 16px);
   }
+}
+
+.sidebar-footer-actions a.btn-ghost {
+  text-decoration: none;
+  border-radius: var(--radius-sm);
+}
+
+/* ---- 檢查更新 ---- */
+.update-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--warning);
+  margin-left: 4px;
+  vertical-align: middle;
+}
+
+.sidebar-update-dot {
+  position: absolute;
+  top: 3px;
+  right: 6px;
+  margin: 0;
+}
+
+.update-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--warning);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+}
+
+.update-banner > svg {
+  color: var(--warning);
+  flex: none;
+}
+
+.update-banner-text {
+  flex: 1;
+  min-width: 200px;
+  display: flex;
+  flex-direction: column;
+  font-weight: 600;
+}
+
+.update-banner-sub {
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.about-panel h2 {
+  font-size: 15px;
+  margin: 18px 0 8px;
+}
+
+.about-panel h2:first-child {
+  margin-top: 0;
+}
+
+.about-kv {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 14px;
+  margin: 0;
+}
+
+.about-kv dt {
+  color: var(--text-secondary);
+}
+
+.about-kv dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.about-tag {
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--bg-hover);
+  color: var(--warning);
+}
+
+.about-commits {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.about-commits li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.about-commits li:last-child {
+  border-bottom: none;
+}
+
+.about-commit-msg {
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.about-steps {
+  margin: 0;
+  padding-left: 20px;
+}
+
+.about-steps li {
+  margin-bottom: 6px;
+}
+
+.help-body .about-commits,
+.help-body .about-commits li {
+  margin: 0;
+}
+
+.help-body .about-commits {
+  padding-left: 0;
 }

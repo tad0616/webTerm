@@ -53,7 +53,7 @@ WebTerm 主程式
 - 取不到的值一律 `null`，不用 0 冒充（例如舊 kernel 沒有 PSI → `psi_*` 為 `null`）。
 - `mem_used_bytes = MemTotal − MemAvailable`（無 MemAvailable 的舊 kernel 改用 Free+Buffers+Cached 估算）。
 - `disks[].pct = used / (used + available)`，與 `df` 的 Capacity 同基準（不含 root 保留區）。
-- `disks` 排除的虛擬檔案系統：`tmpfs, devtmpfs, overlay, squashfs, proc, sysfs, cgroup, cgroup2, devpts, mqueue, debugfs, tracefs, securityfs, pstore, efivarfs, bpf, autofs, fusectl, configfs, hugetlbfs, nsfs, ramfs, binfmt_misc, rpc_pipefs, fuse.lxcfs, fuse.gvfsd-fuse, fuse.portal, iso9660, udf, none, aufs, shm`、`fuse.snapfuse*` 與 `/snap/*` 掛載。**NFS（nfs/nfs4）保留**。另外加了 `disk_max_pct` 方便儀表板。
+- `disks` 排除的虛擬檔案系統：`tmpfs, devtmpfs, overlay, squashfs, proc, sysfs, cgroup, cgroup2, devpts, mqueue, debugfs, tracefs, securityfs, pstore, efivarfs, bpf, autofs, fusectl, configfs, hugetlbfs, nsfs, ramfs, binfmt_misc, rpc_pipefs, fuse.lxcfs, fuse.gvfsd-fuse, fuse.portal, iso9660, udf, none, aufs, shm`、`fuse.snapfuse*` 與 `/snap/*` 掛載。**NFS（nfs/nfs4）保留**。collector 1.0.1 起也排除唯讀快照掛載（路徑含 `.snapshot`、`.snapshots` 或 `.zfs/snapshot`），它們恆為 100%，只會造成磁碟誤報。另外加了 `disk_max_pct` 方便儀表板。
 - 網卡：取預設路由（`/proc/net/route` 目的 00000000）的介面，找不到則取流量最大的非 lo 介面；回傳 `net_iface`。
 - `tcp_established`：`/proc/net/tcp` + `tcp6` 中狀態 01 的數量（主機停用 IPv6 時只算 IPv4）。
 - `services`：寶塔用 init script 啟動 nginx／mysql，systemd 可能不認得，所以判斷順序是「有在跑的程序 → active；有 systemd unit → 依 unit 狀態；有執行檔（含 `/www/server/...`）→ inactive；都沒有 → not_installed」。`php_fpm_versions` 列出各版本（systemd unit 的 `php8.2-fpm` 或寶塔 master process 的 `/www/server/php/82` → `8.2`）。

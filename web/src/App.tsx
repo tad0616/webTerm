@@ -27,6 +27,7 @@ import {
 import type {
   AuthStatus,
   Host,
+  UpdateStatus,
   HostFormPayload,
   PaneViewMode,
   QuickConnectParams,
@@ -46,6 +47,19 @@ interface SavedTabItem {
 interface SavedTabsState {
   items: SavedTabItem[];
   activeIndex: number;
+}
+
+const UPDATE_DISMISSED_KEY = 'webterm_update_dismissed';
+
+// After signing in from /dashboard (?next=/dashboard), go back there. Only
+// same-site dashboard paths are accepted.
+function dashboardReturnPath(): string | null {
+  try {
+    const next = new URLSearchParams(window.location.search).get('next') || '';
+    return next === '/dashboard' || next.startsWith('/dashboard/') ? next : null;
+  } catch {
+    return null;
+  }
 }
 
 export function App() {
@@ -77,6 +91,14 @@ export function App() {
   const [preferencesOpen, setPreferencesOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [helpTab, setHelpTab] = useState<HelpTab>('guide');
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
+  const [updateDismissed, setUpdateDismissed] = useState<string>(() => {
+    try {
+      return localStorage.getItem(UPDATE_DISMISSED_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
   const [broadcastOpen, setBroadcastOpen] = useState(false);
   const [backupModalMode, setBackupModalMode] = useState<BackupModalMode | null>(null);
   const [preferences, setPreferences] = useState<UserPreferences>(() => loadPreferences());
@@ -208,6 +230,11 @@ export function App() {
     api
       .authStatus()
       .then((status) => {
+        const next = dashboardReturnPath();
+        if (status.authenticated && next && status.features?.dashboard) {
+          window.location.replace(next);
+          return;
+        }
         setAuthStatus(status);
         if (status.authenticated) {
           void loadHosts();
@@ -219,6 +246,26 @@ export function App() {
       });
   }, [loadHosts, syncPreferencesFromServer]);
 
+  // 檢查更新：登入後查一次，之後每小時向後端詢問（後端快取 6 小時，不會頻繁連 GitHub）。
+  useEffect(() => {
+    if (!authStatus?.authenticated) return;
+    let alive = true;
+    const load = () =>
+      api
+        .getUpdateStatus()
+        .then((s) => alive && setUpdateStatus(s))
+        .catch(() => {});
+    void load();
+    const t = window.setInterval(load, 60 * 60 * 1000);
+    return () => {
+      alive = false;
+      window.clearInterval(t);
+    };
+  }, [authStatus?.authenticated]);
+
+  const updateAvailable = updateStatus?.status === 'update_available';
+  const showUpdateBanner = updateAvailable && !!updateStatus?.latest && updateStatus.latest.sha !== updateDismissed;
+
   const existingGroups = useMemo(() => {
     const set = new Set<string>(['預設分組']);
     for (const h of hosts) {
@@ -228,7 +275,12 @@ export function App() {
   }, [hosts]);
 
   const handleAuthSuccess = (user: User) => {
-    setAuthStatus({ initialized: true, authenticated: true, user });
+    const next = dashboardReturnPath();
+    if (next && authStatus?.features?.dashboard) {
+      window.location.replace(next);
+      return;
+    }
+    setAuthStatus((prev) => ({ initialized: true, authenticated: true, user, features: prev?.features }));
     void loadHosts();
     void syncPreferencesFromServer();
   };
@@ -476,6 +528,8 @@ export function App() {
           />
           <Sidebar
             user={authStatus.user}
+            dashboardEnabled={!!authStatus.features?.dashboard}
+            updateAvailable={updateAvailable}
             hosts={hosts}
             onGoHome={() => {
               if (isMobileViewport()) setSidebarOpen(false);
@@ -509,7 +563,7 @@ export function App() {
             }}
             onOpenHelp={() => {
               if (isMobileViewport()) setSidebarOpen(false);
-              setHelpTab('guide');
+              setHelpTab(updateAvailable ? 'about' : 'guide');
               setHelpOpen(true);
             }}
             onEditHost={(h) => {
@@ -724,6 +778,23 @@ export function App() {
                 setHelpTab(t);
                 setHelpOpen(true);
               }}
+              updateNotice={
+                showUpdateBanner && updateStatus?.latest
+                  ? {
+                      behind: updateStatus.behind,
+                      latestMessage: updateStatus.latest.message,
+                      onDismiss: () => {
+                        const sha = updateStatus.latest?.sha || '';
+                        setUpdateDismissed(sha);
+                        try {
+                          localStorage.setItem(UPDATE_DISMISSED_KEY, sha);
+                        } catch {
+                          // ignore
+                        }
+                      },
+                    }
+                  : null
+              }
             />
           )}
         </div>
@@ -801,6 +872,8 @@ export function App() {
         tab={helpTab}
         onChangeTab={setHelpTab}
         onClose={() => setHelpOpen(false)}
+        updateStatus={updateStatus}
+        onUpdateStatus={setUpdateStatus}
       />
 
       <PreferencesModal

@@ -19,6 +19,8 @@ export interface AuthStatus {
   initialized: boolean;
   authenticated: boolean;
   user: User | null;
+  /** Optional modules switched on by the server (e.g. WEBTERM_DASHBOARD=true). */
+  features?: { dashboard?: boolean };
 }
 
 export type AuthType = 'password' | 'key';
@@ -416,4 +418,45 @@ export interface SSHKeyInstallResult {
   authorized_keys_file: string;
   sshd: string[] | null;
   key_mode_set: boolean;
+}
+
+// ---- Update check (notify only) ----
+export interface UpdateCommit {
+  sha: string;
+  short: string;
+  message: string;
+  date: string;
+  url: string;
+}
+
+export interface UpdateStatus {
+  enabled: boolean;
+  repo: string;
+  branch: string;
+  repo_url: string;
+  current: {
+    commit: string;
+    short: string;
+    commit_time: string | null;
+    modified: boolean;
+    build_time: string;
+    go_version: string;
+  };
+  status:
+    | 'disabled'
+    | 'unchecked'
+    | 'up_to_date'
+    | 'update_available'
+    | 'local_newer'
+    | 'unknown_commit'
+    | 'no_version'
+    | 'error';
+  behind: number;
+  ahead: number;
+  latest: UpdateCommit | null;
+  commits: UpdateCommit[];
+  compare_url: string;
+  checked_at: string | null;
+  error: string;
+  notice?: string;
 }

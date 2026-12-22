@@ -33,6 +33,8 @@ type Server struct {
 	remoteRun    func(context.Context, int64, *store.Host, remoteRunSpec) remoteRunResult // test hook
 	remediation  *remediationManager
 
+	updates *updateChecker
+
 	// Metrics (第二期：即時監測)
 	metrics        *metrics.Collector
 	metricsLimiter *tokenRateLimiter
@@ -40,6 +42,7 @@ type Server struct {
 
 func NewServer(cfg *config.Config, st *store.Store, authMgr *auth.Manager, sftpMgr *sftp.Manager) *Server {
 	s := &Server{
+		updates:        newUpdateChecker(cfg.UpdateCheck, cfg.UpdateRepo, cfg.UpdateBranch).withAPIBase(cfg.UpdateAPIBase),
 		cfg:            cfg,
 		store:          st,
 		auth:           authMgr,
@@ -79,6 +82,10 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 
 	// Auth & Security
 	mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
+
+	// Update check (notify only; WEBTERM_UPDATE_CHECK=false turns it off)
+	mux.HandleFunc("GET /api/system/update", s.auth.RequireAuth(s.handleUpdateStatus))
+	mux.HandleFunc("POST /api/system/update/check", s.auth.RequireAuth(s.handleUpdateCheckNow))
 	mux.HandleFunc("POST /api/auth/setup", s.handleSetup)
 	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
@@ -134,6 +141,11 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/metrics/settings", s.auth.RequireAuth(s.handleGetMetricsSettings))
 	mux.HandleFunc("PUT /api/metrics/settings", s.auth.RequireAuth(s.handleSaveMetricsSettings))
 	mux.HandleFunc("GET /api/metrics/status", s.auth.RequireAuth(s.handleMetricsStatus))
+
+	// Optional mobile dashboard (WEBTERM_DASHBOARD=true); routes absent otherwise.
+	if s.cfg.DashboardEnabled {
+		s.registerDashboardRoutes(mux)
+	}
 	mux.HandleFunc("PATCH /api/auth/tokens/{id}", s.auth.RequireAuth(s.handleUpdateAPITokenScopes))
 	mux.HandleFunc("PUT /api/preferences", s.auth.RequireAuth(s.handleSavePreferences))
 
@@ -219,6 +231,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		"initialized":   count > 0,
 		"authenticated": u != nil,
 		"user":          u,
+		"features":      map[string]bool{"dashboard": s.cfg.DashboardEnabled},
 	})
 }
 

@@ -49,6 +49,11 @@
 - 提供 `/api/v1/ping`、`/api/v1/hosts`（穩定 UUID、含 `endpoint_key` 去重、絕不回傳備註與憑證）、`/api/v1/hosts/{id}/exec`（`argv` 陣列＋唯讀指令白名單＋硬規則封鎖刪除與敏感路徑）與 `/api/v1/openapi.json`。
 - 內建每分鐘 60 次／並發 2 次限流與唯讀 **API 稽核日誌**。
 
+### 8. 手機主機儀表板（選用，預設關閉）
+- 以 `WEBTERM_DASHBOARD=true` 啟用後，開啟 `/dashboard` 即可看到主機群的即時燈號、進行中告警、各主機趨勢與初步診斷建議；手機瀏覽器可「加到主畫面」當成 App 全螢幕使用。
+- 唯讀頁面：沿用 WebTerm 登入（不需 API 金鑰），不提供任何會改動主機的操作。
+- 詳細設定見下方〈手機主機儀表板（選用）〉。
+
 ---
 
 ## 安裝與部署說明
@@ -197,12 +202,59 @@ location / {
 | `WEBTERM_DATA_DIR` | `./data` | SQLite 資料庫（`webterm.db`）與主金鑰（`.master.key`）存放目錄 |
 | `WEBTERM_MASTER_KEY` | 自動產生 | 選填，64 字元十六進位字串（32 bytes），加密憑證用 |
 | `WEBTERM_SECURE_COOKIE` | `false` | 設為 `true` 時強制 Session Cookie 僅透過 HTTPS 傳送 |
+| `WEBTERM_UPDATE_CHECK` | `true` | 設為 `false` 關閉檢查更新（不再連線 GitHub） |
+| `WEBTERM_UPDATE_REPO` / `WEBTERM_UPDATE_BRANCH` | `tad0616/webTerm` / `master` | 檢查更新時比對的 GitHub 專案與分支（fork 使用者可改成自己的） |
+| `WEBTERM_DASHBOARD` | `false` | 設為 `true` 啟用選用的手機主機儀表板（`/dashboard`）；未啟用時相關頁面與 API 都不存在 |
+| `WEBTERM_METRICS_DISABLED` | `false` | 設為 `true` 時不啟動即時監測 collector |
+| `WEBTERM_METRICS_EXCLUDE` | 空白 | 即時監測與修復動作共用的預設排除清單（逗號分隔 IP 或 IP:port）；在介面儲存設定後以資料庫為準 |
 
 ### 五、更新版本
+
+**檢查更新**：WebTerm 會比對「編譯這個執行檔時的 git commit」與 GitHub 上的最新 commit（每 6 小時一次，只送出查詢、不會下載或安裝任何東西）。有新版時，左下角「說明」按鈕會出現小圓點、首頁會顯示一條可關閉的提示；在「說明 → 關於與更新」可看到新版內容、完整差異連結與「立即檢查」。版本是 `go build` 在 git 專案資料夾內編譯時自動記錄的（需要安裝 git）；不想連線 GitHub 可設 `WEBTERM_UPDATE_CHECK=false`。
+
+**以原始碼（git clone）安裝的更新方式**：在專案資料夾執行 `git pull`，Windows 再按工作匣「重新編譯並更新」；Linux 則重新編譯後依下列步驟替換執行檔。
 
 1. 停止服務（Linux 執行 `sudo systemctl stop webterm`；Windows 工作匣右鍵「停止」）。
 2. 以新版執行檔覆蓋舊檔（**請保留 `data/` 目錄**）。
 3. 重新啟動服務，資料庫結構會自動升級。
+
+### 六、手機主機儀表板（選用）
+
+儀表板預設關閉，不啟用時 `/dashboard` 與 `/api/dashboard/*` 都回 404，主選單也不會出現入口，沒有任何額外負擔。
+
+**啟用步驟**
+
+1. 先在「安全 → 即時監測」開啟 collector，並設定要監測的分組。儀表板的資料全部來自即時監測；collector 沒開時，頁面只會顯示「需先啟用 metrics」。
+2. 啟動 WebTerm 時加上環境變數 `WEBTERM_DASHBOARD=true`：
+   - Linux（systemd）：在 `[Service]` 加 `Environment=WEBTERM_DASHBOARD=true`，再 `sudo systemctl daemon-reload && sudo systemctl restart webterm`。
+   - Windows（PowerShell，目前視窗）：`$env:WEBTERM_DASHBOARD="true"; .\webterm.exe`；要長期生效可設為使用者環境變數：`[Environment]::SetEnvironmentVariable("WEBTERM_DASHBOARD","true","User")`，再重新啟動 WebTerm。
+3. 用手機瀏覽器開啟 `https://你的網址/dashboard`，登入後會自動回到儀表板。
+   - Android Chrome：右上選單 →「加到主畫面」或「安裝應用程式」。
+   - iPhone Safari：分享按鈕 →「加入主畫面」。
+   之後從主畫面圖示開啟即為全螢幕。手機安裝需要 HTTPS（見上方反向代理說明）。
+4. 啟用後，WebTerm 左下角選單會多一個「儀表板」入口。
+
+**畫面內容**
+
+- 頂部摘要：紅／黃／正常台數、資料時間與延遲秒數、collector 狀態。
+- 進行中告警：紅色在前，點一下開啟該主機詳情。
+- 主機磚牆：依 WebTerm 分組顯示，異常的分組與主機排最前；每格顯示 load/核、CPU、記憶體、磁碟最高使用率。
+- 主機詳情：1／6／24 小時趨勢、CPU 與 iowait、記憶體與 swap、各掛載點磁碟、失敗的服務、最忙的程序，以及依規則產生的初步診斷（例如 load 高且 iowait 高 → 多半在等 NFS／磁碟 I/O；load 高且 CPU 高 → 多半是流量或爬蟲）。
+- 頁面在前景時每 30 秒更新，切到背景自動暫停。
+
+**設定（儀表板右上角齒輪）**
+
+| 設定 | 預設 | 說明 |
+| :--- | :--- | :--- |
+| 要顯示的分組 | 全部 | 勾選上層分組會包含其下子分組 |
+| 磁碟黃燈／紅燈 | 90％／95％ | 只影響儀表板燈號；告警本身依「即時監測」門檻 |
+| load/核 黃燈／紅燈 | 1.5／2.5 | |
+| iowait 偏高、CPU 忙碌、記憶體黃燈 | 20％、80％、90％ | 用於燈號與診斷建議 |
+| 更新間隔 | 30 秒 | 15–300 秒 |
+| 不顯示的主機 | 空白 | 每行一個主機名稱、IP 或 IP:port |
+| 已知事項 | 空白 | 每行「主機關鍵字 \| 說明」，會標示在符合的主機上 |
+
+唯讀快照掛載（`.snapshot`、`.snapshots`、`.zfs/snapshot`）永遠顯示 100％，collector 1.0.1 起不再收集，也不會觸發磁碟告警。
 
 ---
 

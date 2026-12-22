@@ -11,6 +11,7 @@ import {
   LogOut,
   Pencil,
   Plus,
+  LayoutDashboard,
   Search,
   Server,
   Settings,
@@ -36,6 +37,10 @@ interface SidebarProps {
   onEditHost: (host: Host) => void;
   onDeleteHost: (host: Host) => void;
   onOpenSecurity: () => void;
+  /** Shows the link to the optional mobile dashboard. */
+  dashboardEnabled?: boolean;
+  /** A newer WebTerm version is on GitHub: show a dot on 說明. */
+  updateAvailable?: boolean;
   onLogout: () => void;
   onCloseMobile?: () => void;
 }
@@ -54,6 +59,8 @@ export function Sidebar({
   onEditHost,
   onDeleteHost,
   onOpenSecurity,
+  dashboardEnabled = false,
+  updateAvailable = false,
   onLogout,
   onCloseMobile,
 }: SidebarProps) {
@@ -287,14 +294,22 @@ export function Sidebar({
             <Settings size={14} />
             設定
           </button>
+          {dashboardEnabled && (
+            <a className="btn-ghost" href="/dashboard" title="主機儀表板（手機優先，可加到主畫面）">
+              <LayoutDashboard size={14} aria-hidden="true" />
+              儀表板
+            </a>
+          )}
           <button
             type="button"
             className="btn-ghost"
-            title="使用教學與安裝說明"
+            title={updateAvailable ? '說明、關於與更新（有新版本）' : '使用教學、安裝說明、關於與更新'}
             onClick={onOpenHelp}
+            style={{ position: 'relative' }}
           >
             <BookOpen size={14} />
             說明
+            {updateAvailable && <span className="update-dot sidebar-update-dot" aria-label="有新版本" role="img" />}
           </button>
           <button
             type="button"

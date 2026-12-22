@@ -11,6 +11,11 @@ import (
 //go:embed all:dist
 var distFS embed.FS
 
+// ReadFile returns an embedded frontend file (e.g. "dashboard.html").
+func ReadFile(name string) ([]byte, error) {
+	return fs.ReadFile(distFS, path.Join("dist", name))
+}
+
 // Handler serves the embedded frontend assets with SPA fallback to index.html.
 func Handler() http.Handler {
 	sub, err := fs.Sub(distFS, "dist")

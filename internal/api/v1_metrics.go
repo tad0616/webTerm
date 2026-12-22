@@ -160,6 +160,9 @@ func groupFilterAllowed(tok *store.APIToken, group string) bool {
 }
 
 func (s *Server) auditMetrics(r *http.Request, u *store.User, tok *store.APIToken, decision, errCode, hostID, hostName, summary string, start time.Time) {
+	if tok == dashboardToken { // session dashboard polling is not an API-token call
+		return
+	}
 	s.store.AddAPIAuditLog(store.APIAuditLog{
 		UserID: u.ID, TokenID: tok.ID, TokenName: tok.Name, IP: auth.ClientIP(r),
 		Method: r.Method, Endpoint: r.URL.Path, HostPublicID: hostID, HostName: hostName,

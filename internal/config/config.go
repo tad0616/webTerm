@@ -17,6 +17,16 @@ type Config struct {
 	MasterKey    []byte
 	SecureCookie bool
 	DevMode      bool
+	// DashboardEnabled turns on the optional mobile dashboard (/dashboard).
+	// Off by default; set WEBTERM_DASHBOARD=true to enable.
+	DashboardEnabled bool
+
+	// Update check against GitHub (on by default; WEBTERM_UPDATE_CHECK=false turns it off).
+	UpdateCheck  bool
+	UpdateRepo   string // owner/repo, default tad0616/webTerm (WEBTERM_UPDATE_REPO)
+	UpdateBranch string // default master (WEBTERM_UPDATE_BRANCH)
+	// UpdateAPIBase overrides https://api.github.com (GitHub Enterprise: https://host/api/v3).
+	UpdateAPIBase string
 }
 
 // Load loads configuration from environment variables with safe defaults.
@@ -41,6 +51,19 @@ func Load() (*Config, error) {
 
 	secureCookie := strings.EqualFold(os.Getenv("WEBTERM_SECURE_COOKIE"), "true")
 	devMode := strings.EqualFold(os.Getenv("WEBTERM_DEV"), "true")
+	dashboard := envBool("WEBTERM_DASHBOARD")
+	updateCheck := true
+	if v := strings.TrimSpace(os.Getenv("WEBTERM_UPDATE_CHECK")); v != "" {
+		updateCheck = envBool("WEBTERM_UPDATE_CHECK")
+	}
+	updateRepo := strings.Trim(strings.TrimSpace(os.Getenv("WEBTERM_UPDATE_REPO")), "/")
+	if updateRepo == "" {
+		updateRepo = "tad0616/webTerm"
+	}
+	updateBranch := strings.TrimSpace(os.Getenv("WEBTERM_UPDATE_BRANCH"))
+	if updateBranch == "" {
+		updateBranch = "master"
+	}
 
 	return &Config{
 		Addr:         addr,
@@ -49,7 +72,22 @@ func Load() (*Config, error) {
 		MasterKey:    masterKey,
 		SecureCookie: secureCookie,
 		DevMode:      devMode,
+
+		DashboardEnabled: dashboard,
+		UpdateCheck:      updateCheck,
+		UpdateRepo:       updateRepo,
+		UpdateBranch:     updateBranch,
+		UpdateAPIBase:    os.Getenv("WEBTERM_UPDATE_API"),
 	}, nil
+}
+
+// envBool accepts true/1/yes/on (case-insensitive).
+func envBool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "true", "1", "yes", "on":
+		return true
+	}
+	return false
 }
 
 func loadOrCreateMasterKey(dataDir string) ([]byte, error) {

@@ -9,7 +9,7 @@ import (
 
 // CollectorVersion is reported as `collector_version`. Bump on any change to
 // collector.sh or to how its output is interpreted.
-const CollectorVersion = "1.0.0"
+const CollectorVersion = "1.0.1" // 1.0.1: .snapshot mounts excluded
 
 type Disk struct {
 	Mount      string   `json:"mount"`

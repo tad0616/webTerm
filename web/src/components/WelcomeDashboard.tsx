@@ -27,7 +27,9 @@ interface WelcomeDashboardProps {
   onQuickConnect: () => void;
   onOpenPreferences: () => void;
   onOpenSecurity: () => void;
-  onOpenHelp: (tab: 'guide' | 'install') => void;
+  onOpenHelp: (tab: 'guide' | 'install' | 'about') => void;
+  /** Shown once per new GitHub version (dismissible). */
+  updateNotice?: { behind: number; latestMessage: string; onDismiss: () => void } | null;
 }
 
 function getGreeting(): string {
@@ -52,6 +54,7 @@ export function WelcomeDashboard({
   onOpenPreferences,
   onOpenSecurity,
   onOpenHelp,
+  updateNotice = null,
 }: WelcomeDashboardProps) {
   const hostMap = new Map(hosts.map((h) => [h.id, h]));
   const recentHosts = recentHostIds
@@ -69,6 +72,21 @@ export function WelcomeDashboard({
   return (
     <div className="welcome-screen">
       <div className="welcome-dashboard">
+        {updateNotice && (
+          <section className="update-banner" aria-label="新版本通知">
+            <Download size={16} aria-hidden="true" />
+            <span className="update-banner-text">
+              WebTerm 在 GitHub 上有 {updateNotice.behind} 個新的更新
+              {updateNotice.latestMessage && <span className="update-banner-sub">最新：{updateNotice.latestMessage}</span>}
+            </span>
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => onOpenHelp('about')}>
+              查看更新內容
+            </button>
+            <button type="button" className="btn btn-sm" onClick={updateNotice.onDismiss}>
+              這個版本不再提示
+            </button>
+          </section>
+        )}
         {/* Hero Card */}
         <section className="welcome-hero">
           <div className="welcome-hero-main">
